@@ -1,0 +1,630 @@
+"""The notes folder: the single source of truth shared by the web app and
+the MCP server.
+
+Layout::
+
+    notes/
+      2026-12-15-164233-ab12/     one folder per note (the folder name is the id)
+        note.json                 title, dates, revision, page list
+        strokes.json              the pen strokes, so the note stays editable
+        page-01.png               a picture of each page (what AI reads)
+        note.pdf                  every page in one PDF
+        transcription.md          optional typed text, saved by Claude
+        _pdf/page-01.jpg          JPEG copies used to build the PDF
+      .trash/                     deleted notes are moved here, never erased
+
+Every write goes to a temporary file that is flushed to disk and then
+renamed over the old file, so a crash or power cut leaves either the old
+version or the new one, never a half-written file.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .pdf import build_pdf
+from .validation import PAGE_H, PAGE_W, SavePayload, clean_folder, clean_title
+
+FORMAT_VERSION = 1
+# Note ids are always the form this app creates, e.g. 2026-12-15-164233-ab12.
+# Being this strict rules out path tricks and Windows device names (CON, NUL...).
+ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{4}$")
+TMP_MARK = ".tmp-"
+STALE_TMP_SECONDS = 600
+TRASH_RETENTION_DAYS = 30
+MAX_TRANSCRIPTION_CHARS = 1_000_000
+
+APP_DIR = Path(__file__).resolve().parent.parent
+
+
+class StoreError(Exception):
+    """Base class for storage errors."""
+
+
+class NoteNotFound(StoreError):
+    pass
+
+
+class InvalidNoteId(StoreError):
+    pass
+
+
+class RevisionConflict(StoreError):
+    def __init__(self, current: int) -> None:
+        super().__init__(f"note changed elsewhere (now at revision {current})")
+        self.current = current
+
+
+def default_notes_dir() -> Path:
+    env = os.environ.get("PEN_NOTES_DIR", "").strip()
+    if env:
+        return Path(env).expanduser().resolve()
+    return APP_DIR / "notes"
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def png_name(index: int) -> str:
+    return f"page-{index + 1:02d}.png"
+
+
+def jpg_name(index: int) -> str:
+    return f"page-{index + 1:02d}.jpg"
+
+
+def is_valid_id(note_id: object) -> bool:
+    return isinstance(note_id, str) and bool(ID_RE.match(note_id))
+
+
+def _fsync_dir(path: Path) -> None:
+    # Directory fsync makes the rename durable on POSIX; Windows has no equivalent.
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    """Write bytes so that readers only ever see the old or the new file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}{TMP_MARK}{secrets.token_hex(4)}")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        delay = 0.05
+        for attempt in range(8):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows: a reader (or antivirus) may hold the target open briefly.
+                if attempt == 7:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 0.5)
+        _fsync_dir(path.parent)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def atomic_write_json(path: Path, obj: Any) -> None:
+    atomic_write(path, json.dumps(obj, indent=1, ensure_ascii=False).encode("utf-8"))
+
+
+def read_json(path: Path) -> Any:
+    """Read JSON; return None if the file is missing, unreadable or corrupt."""
+    try:
+        with open(path, "rb") as f:
+            return json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return None
+
+
+class NoteStore:
+    """All access to the notes folder goes through this class."""
+
+    def __init__(self, root: Path | str | None = None) -> None:
+        self.root = Path(root).expanduser().resolve() if root else default_notes_dir()
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / ".trash").mkdir(exist_ok=True)
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+        self.cleanup_stale_temp_files()
+        self.purge_expired_trash()
+
+    # ----------------------------------------------------------------- paths
+    def folder(self, note_id: str) -> Path:
+        if not is_valid_id(note_id):
+            raise InvalidNoteId(f"invalid note id: {note_id!r}")
+        path = self.root / note_id
+        # Belt and braces: the regex already forbids separators and dots.
+        if path.parent != self.root:
+            raise InvalidNoteId(f"invalid note id: {note_id!r}")
+        return path
+
+    def _existing_folder(self, note_id: str) -> Path:
+        path = self.folder(note_id)
+        if not path.is_dir():
+            raise NoteNotFound(note_id)
+        return path
+
+    @contextlib.contextmanager
+    def _lock(self, note_id: str) -> Iterator[None]:
+        with self._locks_guard:
+            lock = self._locks.setdefault(note_id, threading.Lock())
+        with lock:
+            yield
+
+    def cleanup_stale_temp_files(self) -> int:
+        """Remove temporary files left behind by a crash (only old ones, so a
+        write in progress in another process is never disturbed)."""
+        removed = 0
+        cutoff = time.time() - STALE_TMP_SECONDS
+        for dirpath, _dirs, files in os.walk(self.root):
+            for name in files:
+                if TMP_MARK not in name:
+                    continue
+                p = Path(dirpath) / name
+                with contextlib.suppress(OSError):
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink()
+                        removed += 1
+        return removed
+
+    # -------------------------------------------------------------- metadata
+    def _recover_meta(self, note_id: str, folder: Path) -> dict[str, Any]:
+        """Rebuild metadata for a note whose note.json is missing or corrupt."""
+        strokes = read_json(folder / "strokes.json")
+        pages = strokes.get("pages") if isinstance(strokes, dict) else None
+        count = len(pages) if isinstance(pages, list) and pages else 0
+        if not count:
+            count = len(list(folder.glob("page-*.png"))) or 1
+        try:
+            stamp = datetime.fromtimestamp(folder.stat().st_mtime).astimezone()
+            when = stamp.isoformat(timespec="seconds")
+        except OSError:
+            when = now_iso()
+        return self._meta_dict(
+            note_id,
+            title="Recovered note",
+            created=when,
+            updated=when,
+            revision=0,
+            page_count=count,
+            background="blank",
+            recovered=True,
+        )
+
+    def _meta_dict(
+        self,
+        note_id: str,
+        *,
+        title: str,
+        created: str,
+        updated: str,
+        revision: int,
+        page_count: int,
+        background: str,
+        folder: str = "",
+        pinned: bool = False,
+        recovered: bool = False,
+    ) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "format": FORMAT_VERSION,
+            "id": note_id,
+            "title": title,
+            "created": created,
+            "updated": updated,
+            "revision": revision,
+            "page_count": page_count,
+            "background": background,
+            "folder": folder,
+            "pinned": pinned,
+            "page_size": {"width": PAGE_W, "height": PAGE_H},
+            "pages": [{"number": i + 1, "image": png_name(i)} for i in range(page_count)],
+        }
+        if recovered:
+            meta["recovered"] = True
+        return meta
+
+    def _read_meta(self, note_id: str, folder: Path) -> dict[str, Any]:
+        raw = read_json(folder / "note.json")
+        if not isinstance(raw, dict):
+            return self._recover_meta(note_id, folder)
+        try:
+            count = int(raw.get("page_count", 1))
+            revision = int(raw.get("revision", 0))
+        except (TypeError, ValueError):
+            return self._recover_meta(note_id, folder)
+        title = raw.get("title")
+        background = raw.get("background")
+        nb = raw.get("folder")
+        pinned = raw.get("pinned")
+        return self._meta_dict(
+            note_id,
+            title=clean_title(title) if isinstance(title, str) else "Untitled note",
+            created=str(raw.get("created") or now_iso()),
+            updated=str(raw.get("updated") or raw.get("created") or now_iso()),
+            revision=max(revision, 0),
+            page_count=max(min(count, 10_000), 1),
+            background=background if isinstance(background, str) else "blank",
+            folder=clean_folder(nb) if isinstance(nb, str) else "",
+            pinned=bool(pinned) if isinstance(pinned, bool) else False,
+        )
+
+    def get_meta(self, note_id: str) -> dict[str, Any]:
+        folder = self._existing_folder(note_id)
+        meta = self._read_meta(note_id, folder)
+        tr_path = folder / "transcription.md"
+        has_tr = tr_path.is_file()
+        meta["has_transcription"] = has_tr
+        meta["has_pdf"] = (folder / "note.pdf").is_file()
+        stale = False
+        tr_rev: int | None = None
+        if has_tr:
+            tr_meta = read_json(folder / "transcription.meta.json")
+            if isinstance(tr_meta, dict) and isinstance(tr_meta.get("revision"), int):
+                tr_rev = tr_meta["revision"]
+                stale = tr_rev < int(meta["revision"])
+            else:
+                with contextlib.suppress(OSError):
+                    note_json = folder / "note.json"
+                    if note_json.is_file() and note_json.stat().st_mtime - tr_path.stat().st_mtime > 1.0:
+                        stale = True
+        meta["transcription_stale"] = stale
+        if tr_rev is not None:
+            meta["transcription_revision"] = tr_rev
+        return meta
+
+    def list_notes(self) -> list[dict[str, Any]]:
+        notes = []
+        try:
+            entries = list(os.scandir(self.root))
+        except OSError:
+            return []
+        for entry in entries:
+            if not is_valid_id(entry.name):
+                continue
+            with contextlib.suppress(OSError, StoreError):
+                if entry.is_dir():
+                    notes.append(self.get_meta(entry.name))
+        notes.sort(key=lambda m: (bool(m.get("pinned", False)), str(m.get("updated", "")), m["id"]), reverse=True)
+        return notes
+
+    def get_strokes(self, note_id: str) -> dict[str, Any]:
+        folder = self._existing_folder(note_id)
+        meta = self._read_meta(note_id, folder)
+        raw = read_json(folder / "strokes.json")
+        pages = raw.get("pages") if isinstance(raw, dict) else None
+        if not isinstance(pages, list) or not pages:
+            pages = [{"strokes": []} for _ in range(meta["page_count"])]
+            damaged = (folder / "strokes.json").exists()
+            return {"page_size": meta["page_size"], "pages": pages, "recovered": damaged}
+        clean_pages = []
+        for page in pages:
+            strokes = page.get("strokes") if isinstance(page, dict) else None
+            clean_pages.append({"strokes": strokes if isinstance(strokes, list) else []})
+        return {"page_size": meta["page_size"], "pages": clean_pages}
+
+    # ---------------------------------------------------------------- writes
+    def create(self, title: str = "", *, folder: str = "", pinned: bool = False) -> dict[str, Any]:
+        for _ in range(20):
+            note_id = datetime.now().strftime("%Y-%m-%d-%H%M%S-") + secrets.token_hex(2)
+            note_dir = self.root / note_id
+            try:
+                note_dir.mkdir()
+            except FileExistsError:
+                continue
+            stamp = now_iso()
+            meta = self._meta_dict(
+                note_id,
+                title=clean_title(title) or "Untitled note",
+                created=stamp,
+                updated=stamp,
+                revision=0,
+                page_count=1,
+                background="lined",
+                folder=clean_folder(folder),
+                pinned=bool(pinned),
+            )
+            atomic_write_json(note_dir / "strokes.json", {"format": FORMAT_VERSION, "pages": [{"strokes": []}]})
+            atomic_write_json(note_dir / "note.json", meta)
+            return self.get_meta(note_id)
+        raise StoreError("could not create a unique note id")
+
+    def update_meta(
+        self,
+        note_id: str,
+        *,
+        folder: str | None = None,
+        pinned: bool | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Update lightweight note metadata (notebook folder, pin, title) without touching strokes."""
+        note_dir = self.folder(note_id)
+        with self._lock(note_id):
+            if not note_dir.is_dir():
+                raise NoteNotFound(note_id)
+            meta = self._read_meta(note_id, note_dir)
+            new_meta = self._meta_dict(
+                note_id,
+                title=(clean_title(title) or "Untitled note") if title is not None else meta["title"],
+                created=meta["created"],
+                updated=meta["updated"],
+                revision=meta["revision"],
+                page_count=meta["page_count"],
+                background=meta["background"],
+                folder=clean_folder(folder) if folder is not None else str(meta.get("folder", "")),
+                pinned=bool(pinned) if pinned is not None else bool(meta.get("pinned", False)),
+            )
+            atomic_write_json(note_dir / "note.json", new_meta)
+        return self.get_meta(note_id)
+
+    def save(self, note_id: str, payload: SavePayload) -> dict[str, Any]:
+        """Save a note. Order matters: page pictures, strokes, PDF, then the
+        metadata, so the revision only moves once everything is on disk."""
+        folder = self.folder(note_id)
+        with self._lock(note_id):
+            if not folder.is_dir():
+                raise NoteNotFound(note_id)
+            meta = self._read_meta(note_id, folder)
+            if not payload.force and payload.revision is not None and payload.revision != meta["revision"]:
+                raise RevisionConflict(meta["revision"])
+            page_count = len(payload.pages)
+
+            for index, images in sorted(payload.images.items()):
+                atomic_write(folder / "_pdf" / jpg_name(index), images.jpg)
+                atomic_write(folder / png_name(index), images.png)
+                ocr_path = folder / "_ocr" / png_name(index)
+                if images.ocr_png is not None:
+                    atomic_write(ocr_path, images.ocr_png)
+                else:
+                    with contextlib.suppress(OSError):
+                        ocr_path.unlink()
+
+            strokes_path = folder / "strokes.json"
+            if strokes_path.exists() and read_json(strokes_path) is None:
+                # Keep a copy of a corrupt file instead of silently overwriting it.
+                with contextlib.suppress(OSError):
+                    shutil.copy2(strokes_path, folder / f"strokes.corrupt-{int(time.time())}.json")
+            atomic_write_json(
+                strokes_path,
+                {
+                    "format": FORMAT_VERSION,
+                    "page_size": {"width": PAGE_W, "height": PAGE_H},
+                    "pages": [{"strokes": [s.to_json() for s in page]} for page in payload.pages],
+                },
+            )
+
+            title = payload.title or meta["title"] or "Untitled note"
+            pdf_needs_update = (
+                bool(payload.images)
+                or page_count != meta["page_count"]
+                or title != meta["title"]
+                or not (folder / "note.pdf").is_file()
+            )
+            if pdf_needs_update:
+                self._write_pdf(folder, page_count, title)
+            new_meta = self._meta_dict(
+                note_id,
+                title=title,
+                created=meta["created"],
+                updated=now_iso(),
+                revision=meta["revision"] + 1,
+                page_count=page_count,
+                background=payload.background,
+                folder=payload.folder if payload.folder is not None else str(meta.get("folder", "")),
+                pinned=payload.pinned if payload.pinned is not None else bool(meta.get("pinned", False)),
+            )
+            atomic_write_json(folder / "note.json", new_meta)
+            # Removed pages go last, so a crash never leaves note.json
+            # pointing at a page picture that has already been deleted.
+            self._remove_pages_from(folder, page_count)
+        return self.get_meta(note_id)
+
+    def _remove_pages_from(self, folder: Path, page_count: int) -> None:
+        for pattern, sub in (("page-*.png", folder), ("page-*.jpg", folder / "_pdf"), ("page-*.png", folder / "_ocr")):
+            for p in sub.glob(pattern):
+                m = re.fullmatch(r"page-(\d+)\.(png|jpg)", p.name)
+                if m and int(m.group(1)) > page_count:
+                    with contextlib.suppress(OSError):
+                        p.unlink()
+
+    def _write_pdf(self, folder: Path, page_count: int, title: str) -> None:
+        jpgs = []
+        for i in range(page_count):
+            with contextlib.suppress(OSError):
+                jpgs.append((folder / "_pdf" / jpg_name(i)).read_bytes())
+        pdf_path = folder / "note.pdf"
+        if jpgs:
+            # A bad cached JPEG must never block saving the strokes.
+            with contextlib.suppress(ValueError):
+                atomic_write(pdf_path, build_pdf(jpgs, title))
+        else:
+            with contextlib.suppress(OSError):
+                pdf_path.unlink()
+
+    def delete(self, note_id: str) -> None:
+        """Move a note to the trash folder (it can be restored by hand)."""
+        folder = self.folder(note_id)
+        with self._lock(note_id):
+            if not folder.is_dir():
+                raise NoteNotFound(note_id)
+            target = self.root / ".trash" / f"{note_id}__{datetime.now():%Y%m%d-%H%M%S}"
+            n = 1
+            while target.exists():
+                target = target.with_name(f"{target.name}-{n}")
+                n += 1
+            delay = 0.02
+            for attempt in range(8):
+                try:
+                    os.rename(folder, target)
+                    break
+                except PermissionError:
+                    if attempt == 7:
+                        raise
+                    time.sleep(delay)
+                    delay = min(delay * 2, 0.25)
+            with self._locks_guard:
+                self._locks.pop(note_id, None)
+
+    def _trash_entries(self) -> list[Path]:
+        trash_dir = self.root / ".trash"
+        if not trash_dir.is_dir():
+            return []
+        return [p for p in trash_dir.iterdir() if p.is_dir() or p.is_file()]
+
+    @staticmethod
+    def _entry_bytes(path: Path) -> int:
+        if path.is_file():
+            with contextlib.suppress(OSError):
+                return path.stat().st_size
+            return 0
+        total = 0
+        for f in path.rglob("*"):
+            if f.is_file():
+                with contextlib.suppress(OSError):
+                    total += f.stat().st_size
+        return total
+
+    def trash_info(self) -> dict[str, int]:
+        """Return count and total bytes currently stored in notes/.trash."""
+        entries = self._trash_entries()
+        total = sum(self._entry_bytes(p) for p in entries)
+        return {"count": len(entries), "bytes": total, "retention_days": TRASH_RETENTION_DAYS}
+
+    def purge_expired_trash(self, max_age_days: int = TRASH_RETENTION_DAYS) -> int:
+        """Permanently delete trashed notes older than max_age_days."""
+        cutoff = time.time() - max(1, max_age_days) * 86400
+        removed = 0
+        for entry in self._trash_entries():
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    if entry.is_dir():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                continue
+        return removed
+
+    def empty_trash(self) -> dict[str, int]:
+        """Permanently delete everything in notes/.trash."""
+        entries = self._trash_entries()
+        freed = 0
+        removed = 0
+        for entry in entries:
+            freed += self._entry_bytes(entry)
+            try:
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+        return {"removed": removed, "freed_bytes": freed}
+
+    # ------------------------------------------------------------ page files
+    def page_png(self, note_id: str, number: int) -> Path | None:
+        folder = self._existing_folder(note_id)
+        if not isinstance(number, int) or number < 1 or number > 10_000:
+            return None
+        p = folder / png_name(number - 1)
+        return p if p.is_file() else None
+
+    def page_ocr_png(self, note_id: str, number: int) -> Path | None:
+        """Return the clean, ink-cropped OCR PNG if available, else the full page PNG."""
+        folder = self._existing_folder(note_id)
+        if not isinstance(number, int) or number < 1 or number > 10_000:
+            return None
+        ocr = folder / "_ocr" / png_name(number - 1)
+        if ocr.is_file():
+            return ocr
+        p = folder / png_name(number - 1)
+        return p if p.is_file() else None
+
+    def pdf_path(self, note_id: str) -> Path | None:
+        p = self._existing_folder(note_id) / "note.pdf"
+        return p if p.is_file() else None
+
+    # --------------------------------------------------------- transcription
+    def get_transcription(self, note_id: str) -> str | None:
+        p = self._existing_folder(note_id) / "transcription.md"
+        try:
+            return p.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+
+    def set_transcription(self, note_id: str, text: str) -> Path:
+        if not isinstance(text, str):
+            raise ValueError("transcription must be text")
+        if len(text) > MAX_TRANSCRIPTION_CHARS:
+            raise ValueError("transcription is too long")
+        folder = self.folder(note_id)
+        with self._lock(note_id):
+            if not folder.is_dir():
+                raise NoteNotFound(note_id)
+            meta = self._read_meta(note_id, folder)
+            p = folder / "transcription.md"
+            atomic_write(p, text.replace("\r\n", "\n").encode("utf-8"))
+            atomic_write_json(
+                folder / "transcription.meta.json",
+                {"revision": int(meta["revision"]), "saved": now_iso()},
+            )
+        return p
+
+    # ---------------------------------------------------------------- search
+    def search(
+        self,
+        query: str = "",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        terms = [t for t in query.lower().split() if t]
+        results = []
+        for meta in self.list_notes():
+            day = str(meta.get("updated", ""))[:10]
+            created_day = str(meta.get("created", ""))[:10]
+            if date_from and max(day, created_day) < date_from:
+                continue
+            if date_to and min(day, created_day) > date_to:
+                continue
+            text = ""
+            if meta.get("has_transcription"):
+                text = self.get_transcription(meta["id"]) or ""
+            haystack = f"{meta.get('title', '')}\n{meta.get('folder', '')}\n{text}".lower()
+            if terms and not all(t in haystack for t in terms):
+                continue
+            hit = dict(meta)
+            if terms and text:
+                idx = text.lower().find(terms[0])
+                if idx >= 0:
+                    start = max(idx - 60, 0)
+                    hit["snippet"] = " ".join(text[start : idx + 120].split())
+            results.append(hit)
+            if len(results) >= limit:
+                break
+        return results

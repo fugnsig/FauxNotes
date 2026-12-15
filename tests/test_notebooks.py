@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from pennotes.mcp import McpServer
+from pennotes.store import NoteStore
+from pennotes.validation import ValidationError, clean_folder, parse_save_payload
+from pennotes.web import PenNotesServer
+
+
+def test_notebooks_and_pinning_store_and_mcp(tmp_path: Path) -> None:
+    store = NoteStore(tmp_path)
+    mcp = McpServer(store)
+
+    n1 = store.create("First", folder="Work")
+    n2 = store.create("Second", folder="Study", pinned=True)
+    assert n1["folder"] == "Work"
+    assert n1["pinned"] is False
+    assert n2["pinned"] is True
+
+    # Pinned note sorts first even if older
+    store.save(n1["id"], parse_save_payload({"pages": [{"strokes": []}], "title": "First"}))
+    listed = store.list_notes()
+    assert [n["id"] for n in listed] == [n2["id"], n1["id"]]
+
+    # Search matches notebook folder name
+    hits = store.search("study")
+    assert [h["id"] for h in hits] == [n2["id"]]
+
+    # MCP summary includes pinned and notebook labels
+    summary = mcp.tool_list_notes({})[0]["text"]
+    assert "pinned" in summary
+    assert "notebook: Study" in summary
+    assert "notebook: Work" in summary
+
+    # Clean folder validation
+    assert clean_folder("  My\nNotebook\x00  ") == "My Notebook"
+    with pytest.raises(ValidationError, match="notebook"):
+        clean_folder(123)
+
+
+def test_patch_note_metadata_http(tmp_path: Path) -> None:
+    store = NoteStore(tmp_path)
+    srv = PenNotesServer(("127.0.0.1", 0), store, pin_hash="")
+    port = srv.server_port
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/notes",
+            body=json.dumps({"title": "Plan", "folder": "Projects"}),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        created = json.loads(resp.read())
+        assert resp.status == 201
+        assert created["folder"] == "Projects"
+
+        nid = created["id"]
+        conn.request(
+            "PATCH",
+            f"/api/notes/{nid}",
+            body=json.dumps({"pinned": True, "folder": "Urgent"}),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        updated = json.loads(resp.read())
+        assert resp.status == 200
+        assert updated["pinned"] is True
+        assert updated["folder"] == "Urgent"
+
+        # Invalid pinned type is rejected with 422
+        conn.request(
+            "PATCH",
+            f"/api/notes/{nid}",
+            body=json.dumps({"pinned": "yes"}),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 422
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -1,0 +1,17 @@
+{
+  "name": "fauxnotes",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser-side tests for FauxNotes. Not needed to run the app.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/js/*.test.mjs",
+    "lint": "eslint static/js tests/js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@napi-rs/canvas": "^0.1.65",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0"
+  }
+}

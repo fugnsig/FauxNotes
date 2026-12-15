@@ -1,0 +1,37 @@
+[project]
+name = "fauxnotes"
+version = "1.0.0"
+description = "Handwritten notes on a tablet, readable by AI on your PC through MCP."
+requires-python = ">=3.10"
+dependencies = []  # the app itself uses only the Python standard library
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "hypothesis>=6", "mypy>=1.10", "ruff>=0.5"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PL", "N", "C4", "PT", "RET", "PIE", "ISC", "LOG", "BLE", "A"]
+ignore = [
+  "PLR2004",  # magic numbers are clearer inline for limits documented nearby
+  "PLR0911", "PLR0912", "PLR0913", "PLR0915",
+  "S104",     # binding to all interfaces is the point: the tablet must connect
+  "E501",
+  "N818",     # NoteNotFound reads better than NoteNotFoundError here
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S603", "S607", "S108", "PLC0415", "S310", "BLE001", "PLW0603", "S311"]
+"server.py" = ["E402"]
+"mcp_server.py" = ["E402"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["pennotes", "server.py", "mcp_server.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
