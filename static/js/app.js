@@ -2426,6 +2426,20 @@ function wire() {
     });
   }
   refreshPendingCount();
+  // Persistently stop the Home screen prompt (installed, or user opted out).
+  const stopInstallPrompt = () => {
+    state.deferredInstall = null;
+    state.installDismissed = true;
+    if (state.installPrompt) {
+      state.installPrompt = false;
+      savePrefs();
+      const cb = $("#settings-install-prompt");
+      if (cb) cb.checked = false;
+    }
+    updateInstallBanner();
+  };
+  // Launched from the Home screen once: remember it so the browser tab stops asking too.
+  if (isStandaloneMode()) stopInstallPrompt();
   updateInstallBanner();
   startLiveSync();
   window.addEventListener("beforeinstallprompt", (e) => {
@@ -2434,9 +2448,7 @@ function wire() {
     updateInstallBanner();
   });
   window.addEventListener("appinstalled", () => {
-    state.deferredInstall = null;
-    state.installDismissed = true;
-    updateInstallBanner();
+    stopInstallPrompt();
     toast("FauxNotes added to your Home screen!");
   });
   $("#install-action").addEventListener("click", async () => {
@@ -2447,8 +2459,7 @@ function wire() {
         await promptEv.prompt();
         const choice = await promptEv.userChoice;
         if (choice && choice.outcome === "accepted") {
-          state.installDismissed = true;
-          updateInstallBanner();
+          stopInstallPrompt();
           return;
         }
       } catch { /* fall through to manual guide */ }
@@ -2463,14 +2474,13 @@ function wire() {
     state.installDismissed = true;
     updateInstallBanner();
   });
-  $("#install-never").addEventListener("click", () => {
-    state.installPrompt = false;
-    state.installDismissed = true;
-    savePrefs();
-    updateInstallBanner();
+  const neverAskInstall = () => {
+    stopInstallPrompt();
     closeDialog($("#install-dialog"));
     toast("You can re-enable the Home screen prompt anytime in Settings.");
-  });
+  };
+  $("#install-never").addEventListener("click", neverAskInstall);
+  $("#install-never-banner").addEventListener("click", neverAskInstall);
   $("#install-copy-origin").addEventListener("click", async () => {
     const text = $("#install-origin-url").textContent || location.origin;
     try {

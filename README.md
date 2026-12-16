@@ -59,7 +59,7 @@ Nothing is hosted in the cloud and no Android app install is required. A lightwe
 1. Make sure your tablet is on the **same Wi-Fi** as your PC.
 2. In FauxNotes on your PC, click **Connect tablet** in the top bar.
 3. Point your tablet's camera at the **QR code** and tap the link (or type `http://notes.local:8008` in your browser).
-4. **Optional (Offline & App Mode):** On mobile/tablet browsers, FauxNotes shows a tailored **Add to Home screen** prompt (Chrome, Firefox, Samsung Internet, Edge, Safari, and more - toggleable in Settings). On Chromium browsers over plain HTTP LAN, you can optionally enable `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and add your FauxNotes address once so it opens even in Airplane Mode.
+4. **Optional (Offline & App Mode):** On mobile/tablet browsers, FauxNotes shows a tailored **Add to Home screen** prompt (Chrome, Firefox, Samsung Internet, Edge, Safari, and more - toggleable in Settings). Tap **Don't remind me** on the banner to hide it for good; it also stops on its own once FauxNotes is installed or opened from the Home screen. On Chromium browsers over plain HTTP LAN, you can optionally enable `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and add your FauxNotes address once so it opens even in Airplane Mode.
 
 ### 3. Change the address, port, or passcode
 
