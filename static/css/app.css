@@ -78,7 +78,7 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 
 .search {
   display: flex; align-items: center; gap: 8px;
-  width: min(340px, 40vw); height: 36px; padding: 0 10px;
+  width: min(340px, 40vw); min-width: 0; height: 36px; padding: 0 10px; /* shrink first so the buttons never overflow */
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
   color: var(--text-3); transition: border-color var(--motion);
 }
