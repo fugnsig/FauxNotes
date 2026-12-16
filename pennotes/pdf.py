@@ -93,16 +93,18 @@ def build_pdf(jpeg_pages: Sequence[bytes], title: str = "Note") -> bytes:
             + jpg
             + b"\nendstream"
         )
-        scale = min(A4_W_PT / w, A4_H_PT / h)
+        # Landscape pictures get a landscape A4 page.
+        pw, ph = (A4_H_PT, A4_W_PT) if w > h else (A4_W_PT, A4_H_PT)
+        scale = min(pw / w, ph / h)
         dw, dh = w * scale, h * scale
-        dx, dy = (A4_W_PT - dw) / 2, (A4_H_PT - dh) / 2
+        dx, dy = (pw - dw) / 2, (ph - dh) / 2
         content = b"q %.3f 0 0 %.3f %.3f %.3f cm /Im0 Do Q" % (dw, dh, dx, dy)
         stream = add(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
         kids.append(
             add(
                 b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] "
                 b"/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>"
-                % (pages, A4_W_PT, A4_H_PT, img, stream)
+                % (pages, pw, ph, img, stream)
             )
         )
     objects[pages - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (

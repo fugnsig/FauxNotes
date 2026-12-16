@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
 import {
   PAGE_W, PAGE_H, drawSegment, drawStroke, prepare, segmentCount, distToSegment, strokeHitsCircle,
-  roundPoint, normalisePressure, widthAt, drawPage,
+  roundPoint, normalisePressure, widthAt, drawPage, pinchFrame, stepZoom, pageInkBounds, pageSize, touchPolicy,
 } from "../../static/js/ink.js";
 
 function rng(seed) {
@@ -97,4 +97,53 @@ test("every background renders", () => {
     const c = createCanvas(PAGE_W, PAGE_H);
     drawPage(c.getContext("2d"), { strokes: [] }, bg);
   }
+});
+
+test("pinchFrame keeps the pinched spot under the fingers and clamps zoom", () => {
+  const r = rng(7);
+  for (let i = 0; i < 2000; i++) {
+    const start = { zoom: 1 + r() * 1.5, dist0: 20 + r() * 400, mid0: [r() * 1000, r() * 1000], origin: [r() * 300 - 150, r() * 300 - 150] };
+    const dist = r() * 900;
+    const mid = [r() * 1000, r() * 1000];
+    const f = pinchFrame(start, dist, mid, 1, 2.5);
+    assert.ok(f.zoom >= 1 && f.zoom <= 2.5 && Number.isFinite(f.tx) && Number.isFinite(f.ty));
+    assert.ok(Math.abs(f.scale * start.zoom - f.zoom) < 1e-9);
+    // The content point that was under mid0 is now drawn under mid.
+    const p = [start.mid0[0] - start.origin[0], start.mid0[1] - start.origin[1]];
+    assert.ok(Math.abs(start.origin[0] + f.tx + f.scale * p[0] - mid[0]) < 1e-6);
+    assert.ok(Math.abs(start.origin[1] + f.ty + f.scale * p[1] - mid[1]) < 1e-6);
+  }
+  // Degenerate distances leave the zoom alone.
+  assert.equal(pinchFrame({ zoom: 1.5, dist0: 0, mid0: [0, 0], origin: [0, 0] }, 100, [0, 0], 1, 2.5).zoom, 1.5);
+});
+
+test("stepZoom walks presets from any fluid zoom", () => {
+  const Z = [1, 1.25, 1.5, 2, 2.5];
+  assert.equal(stepZoom(1, 1, Z), 1.25);
+  assert.equal(stepZoom(1.37, 1, Z), 1.5);
+  assert.equal(stepZoom(1.37, -1, Z), 1.25);
+  assert.equal(stepZoom(2.5, 1, Z), 2.5);
+  assert.equal(stepZoom(1, -1, Z), 1);
+});
+
+test("landscape page size and ink bounds", () => {
+  assert.deepEqual(pageSize(true), [PAGE_H, PAGE_W]);
+  const wide = { strokes: [{ color: "#000000", size: 3, points: [[1600, 100, 0.5], [1700, 150, 0.5]] }] };
+  assert.equal(pageInkBounds(wide), null, "ink past a portrait page's edge is off the page");
+  const b = pageInkBounds(wide, 48, ...pageSize(true));
+  assert.ok(b && b.x + b.w <= PAGE_H && b.x < 1600);
+  const c = createCanvas(PAGE_H / 4, PAGE_W / 4);
+  drawPage(c.getContext("2d"), wide, "lined", PAGE_H, PAGE_W);
+});
+
+test("touchPolicy: pen nearby allows pinch gestures only; palm and pen contact reject", () => {
+  const finger = { pointerType: "touch", width: 10, height: 10, pressure: 0.5 };
+  const palm = { pointerType: "touch", width: 60, height: 60, pressure: 0.5 };
+  const opts = (o) => ({ activePointerType: null, lastPenAt: 0, now: 10_000, cooldownMs: 700, ...o });
+  assert.equal(touchPolicy(finger, opts()), "ok");
+  assert.equal(touchPolicy(finger, opts({ lastPenAt: 9_800 })), "gesture");
+  assert.equal(touchPolicy(finger, opts({ activePointerType: "pen" })), "reject");
+  assert.equal(touchPolicy(palm, opts()), "reject");
+  assert.equal(touchPolicy(palm, opts({ lastPenAt: 9_800 })), "reject");
+  assert.equal(touchPolicy({ pointerType: "pen" }, opts({ activePointerType: "pen" })), "ok");
 });

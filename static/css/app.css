@@ -306,6 +306,17 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
   overflow-x: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x; scroll-padding-inline: 12px; scrollbar-width: none; flex: none;
 }
 .toolbar::-webkit-scrollbar { display: none; }
+.toolbar-wrap { position: relative; flex: none; }
+/* Edge fade + chevron on whichever side has more tools to scroll to. */
+.toolbar-more {
+  position: absolute; top: 0; bottom: 1px; z-index: 1; width: 40px;
+  display: flex; align-items: center; border: 0; padding: 0 6px; color: var(--text); cursor: pointer;
+}
+.toolbar-more[hidden] { display: none; }
+.toolbar-more.left { left: 0; justify-content: flex-start; background: linear-gradient(to right, var(--surface) 40%, transparent); }
+.toolbar-more.right { right: 0; justify-content: flex-end; background: linear-gradient(to left, var(--surface) 40%, transparent); }
+.toolbar-more.right .icon { animation: toolbar-nudge 1.1s ease-in-out 3; }
+@keyframes toolbar-nudge { 50% { transform: translateX(3px); } }
 .tool-group { display: flex; align-items: center; gap: 2px; flex: none; }
 .divider { width: 1px; height: 24px; background: var(--separator); margin: 0 6px; flex: none; }
 

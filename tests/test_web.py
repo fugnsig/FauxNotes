@@ -199,7 +199,7 @@ def test_garbage_on_the_socket(client: Client, garbage: bytes) -> None:
 
 @pytest.mark.parametrize(
     "request_line",
-    [b"GET /\r\n\r\n", b"GET /\n HTTP/1.1\r\n\r\n", b"GET /api/health\r\nHost: 127.0.0.1\r\n\r\n"],
+    [b"GET /\r\n\r\n", b"GET /\n HTTP/1.1\r\n\r\n", b"GET /api/health\r\nHost: 127.0.0.1\r\n\r\n", b" / HTTP/1.1\r\n\r\n"],
 )
 def test_http09_requests_get_a_real_status_line(client: Client, request_line: bytes) -> None:
     # Found by fuzzing: a request with no HTTP version used to get a bare body back.

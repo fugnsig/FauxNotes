@@ -121,7 +121,8 @@ Add to `claude_desktop_config.json` (**Settings -> Developer -> Edit Config**) a
 | **Lasso selection** | Circle strokes with **L**, then drag to move, tap a colour swatch to recolour, click **Duplicate**, or press **Delete**. |
 | **Notebooks & Pinning** | Pin notes from the library card or **⋯** menu; group notes into notebooks via **⋯ -> Set notebook...** and filter using the notebook bar. |
 | **Pen only** (hand icon) | Fingers scroll, only the stylus draws. Activates automatically on first stylus touch. |
-| **Zoom** | Two-finger pinch-to-zoom on touch screens, or **+** / **-** buttons. |
+| **Zoom** | Smooth two-finger pinch (fingers only; also pans). Works with the pen held in your hand, but pen contact always ends the pinch and the pen wins. Zoom out down to half size, or further until the whole page fits on screen in either orientation. Or use the **+** / **-** buttons. |
+| **Portrait / Landscape** (rotate icon) | Turns every page of the note sideways. Existing ink stays where it is: ink past the new edge is hidden, not lost, and comes back when you switch back. PDF pages follow the orientation. |
 | **Undo / Redo** | Toolbar buttons, or **Ctrl+Z** / **Ctrl+Y**. |
 | **Esc** | Closes the **⋯** menu, or clears a lasso selection. |
 | **Pages** | Arrows or **Page Up / Page Down** to switch pages; click the **1 / N** counter to open the page overview & reorder strip; **+** to insert a page; **⋯** menu to clear, delete, or open as PDF. |
@@ -224,7 +225,7 @@ tests/              pytest + hypothesis suites; tests/js for Node tests
 | `GET` | `/api/notes` | List notes |
 | `POST` | `/api/notes` | Create a note `{title}` |
 | `GET` | `/api/notes/{id}` | Note metadata and strokes |
-| `PUT` | `/api/notes/{id}` | Save `{title, background, folder, pinned, revision, pages, images}` (`409` on stale revision unless `force: true`) |
+| `PUT` | `/api/notes/{id}` | Save `{title, background, landscape, folder, pinned, revision, pages, images}` (`409` on stale revision unless `force: true`) |
 | `PATCH` | `/api/notes/{id}` | Update lightweight metadata `{title, folder, pinned}` without touching strokes |
 | `DELETE` | `/api/notes/{id}` | Move note to `.trash` |
 | `GET` | `/api/notes/{id}/pages/{n}.png` | Full-page PNG |

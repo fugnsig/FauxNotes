@@ -81,6 +81,10 @@ def png_name(index: int) -> str:
     return f"page-{index + 1:02d}.png"
 
 
+def page_size(landscape: bool) -> dict[str, int]:
+    return {"width": PAGE_H, "height": PAGE_W} if landscape else {"width": PAGE_W, "height": PAGE_H}
+
+
 def jpg_name(index: int) -> str:
     return f"page-{index + 1:02d}.jpg"
 
@@ -227,6 +231,7 @@ class NoteStore:
         background: str,
         folder: str = "",
         pinned: bool = False,
+        landscape: bool = False,
         recovered: bool = False,
     ) -> dict[str, Any]:
         meta: dict[str, Any] = {
@@ -240,7 +245,8 @@ class NoteStore:
             "background": background,
             "folder": folder,
             "pinned": pinned,
-            "page_size": {"width": PAGE_W, "height": PAGE_H},
+            "landscape": landscape,
+            "page_size": page_size(landscape),
             "pages": [{"number": i + 1, "image": png_name(i)} for i in range(page_count)],
         }
         if recovered:
@@ -270,6 +276,7 @@ class NoteStore:
             background=background if isinstance(background, str) else "blank",
             folder=clean_folder(nb) if isinstance(nb, str) else "",
             pinned=bool(pinned) if isinstance(pinned, bool) else False,
+            landscape=raw.get("landscape") is True,
         )
 
     def get_meta(self, note_id: str) -> dict[str, Any]:
@@ -376,6 +383,7 @@ class NoteStore:
                 background=meta["background"],
                 folder=clean_folder(folder) if folder is not None else str(meta.get("folder", "")),
                 pinned=bool(pinned) if pinned is not None else bool(meta.get("pinned", False)),
+                landscape=meta["landscape"],
             )
             atomic_write_json(note_dir / "note.json", new_meta)
         return self.get_meta(note_id)
@@ -391,6 +399,7 @@ class NoteStore:
             if not payload.force and payload.revision is not None and payload.revision != meta["revision"]:
                 raise RevisionConflict(meta["revision"])
             page_count = len(payload.pages)
+            landscape = payload.landscape if payload.landscape is not None else meta["landscape"]
 
             for index, images in sorted(payload.images.items()):
                 atomic_write(folder / "_pdf" / jpg_name(index), images.jpg)
@@ -411,7 +420,7 @@ class NoteStore:
                 strokes_path,
                 {
                     "format": FORMAT_VERSION,
-                    "page_size": {"width": PAGE_W, "height": PAGE_H},
+                    "page_size": page_size(landscape),
                     "pages": [{"strokes": [s.to_json() for s in page]} for page in payload.pages],
                 },
             )
@@ -435,6 +444,7 @@ class NoteStore:
                 background=payload.background,
                 folder=payload.folder if payload.folder is not None else str(meta.get("folder", "")),
                 pinned=payload.pinned if payload.pinned is not None else bool(meta.get("pinned", False)),
+                landscape=landscape,
             )
             atomic_write_json(folder / "note.json", new_meta)
             # Removed pages go last, so a crash never leaves note.json

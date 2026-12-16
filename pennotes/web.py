@@ -400,11 +400,17 @@ class Handler(BaseHTTPRequestHandler):
             # The standard library still accepts "GET /path" with no version and
             # then answers with a bare body and no status line. No browser sends
             # that, so refuse it with a normal error response instead.
-            self.request_version = "HTTP/1.0"
             self.close_connection = True
             self.send_error(HTTPStatus.BAD_REQUEST, "HTTP/0.9 requests are not supported")
             return False
         return True
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        # The standard library sends errors for malformed request lines (e.g. an
+        # empty method) as bare HTTP/0.9 bodies; always include a status line.
+        if self.request_version == "HTTP/0.9":
+            self.request_version = "HTTP/1.0"
+        super().send_error(code, message, explain)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         log.debug("%s %s", self.address_string(), format % args)

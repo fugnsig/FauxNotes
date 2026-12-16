@@ -146,14 +146,19 @@ export function drawBackground(ctx, kind, w = PAGE_W, h = PAGE_H) {
   }
 }
 
-export function drawPage(ctx, page, background) {
-  drawBackground(ctx, background);
+/** [width, height] of a page; landscape swaps the portrait sides. */
+export function pageSize(landscape) {
+  return landscape ? [PAGE_H, PAGE_W] : [PAGE_W, PAGE_H];
+}
+
+export function drawPage(ctx, page, background, w = PAGE_W, h = PAGE_H) {
+  drawBackground(ctx, background, w, h);
   prepare(ctx);
   for (const s of page.strokes) drawStroke(ctx, s);
 }
 
 /** Tight bounding box of all ink on a page (with padding), or null if blank. */
-export function pageInkBounds(page, pad = 48) {
+export function pageInkBounds(page, pad = 48, pageW = PAGE_W, pageH = PAGE_H) {
   if (!page || !Array.isArray(page.strokes) || !page.strokes.length) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const s of page.strokes) {
@@ -168,18 +173,19 @@ export function pageInkBounds(page, pad = 48) {
   if (!Number.isFinite(minX)) return null;
   let x0 = Math.max(0, Math.floor(minX - pad));
   let y0 = Math.max(0, Math.floor(minY - pad));
-  let x1 = Math.min(PAGE_W, Math.ceil(maxX + pad));
-  let y1 = Math.min(PAGE_H, Math.ceil(maxY + pad));
+  let x1 = Math.min(pageW, Math.ceil(maxX + pad));
+  let y1 = Math.min(pageH, Math.ceil(maxY + pad));
+  if (x1 <= x0 || y1 <= y0) return null; // all ink is off the visible page
   // Ensure a comfortable minimum size so tiny notes don't become tiny slivers.
   if (x1 - x0 < 360) {
     const midX = (x0 + x1) / 2;
     x0 = Math.max(0, Math.floor(midX - 180));
-    x1 = Math.min(PAGE_W, x0 + 360);
+    x1 = Math.min(pageW, x0 + 360);
   }
   if (y1 - y0 < 180) {
     const midY = (y0 + y1) / 2;
     y0 = Math.max(0, Math.floor(midY - 90));
-    y1 = Math.min(PAGE_H, y0 + 180);
+    y1 = Math.min(pageH, y0 + 180);
   }
   return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
@@ -347,7 +353,8 @@ export function roundPoint(x, y, p) {
   // NaN (e.g. from a zero-size canvas) becomes 0; infinities hit the bounds.
   const clamp = (v, lo, hi) => (Number.isNaN(v) ? 0 : Math.min(Math.max(v, lo), hi));
   return [
-    Math.round(clamp(x, -500, PAGE_W + 500) * 10) / 10,
+    // Long side on both axes so ink fits either orientation.
+    Math.round(clamp(x, -500, PAGE_H + 500) * 10) / 10,
     Math.round(clamp(y, -500, PAGE_H + 500) * 10) / 10,
     Math.round(clamp(Number.isFinite(p) ? p : 0.5, 0, 1) * 1000) / 1000,
   ];
@@ -392,6 +399,18 @@ export function shouldRejectTouch(ev, { activePointerType = null, lastPenAt = 0,
     return true;
   }
   return isPalmTouch(ev);
+}
+
+/**
+ * How to treat a touch contact: "reject" (palm, or the pen is touching the
+ * screen), "gesture" (the pen was just near: a lone finger must not draw or
+ * scroll, but two fingers may still pinch, e.g. with the pen held in the hand),
+ * or "ok". Non-touch input is always "ok".
+ */
+export function touchPolicy(ev, opts = {}) {
+  if (!ev || ev.pointerType !== "touch") return "ok";
+  if (opts.activePointerType === "pen" || isPalmTouch(ev)) return "reject";
+  return shouldRejectTouch(ev, opts) ? "gesture" : "ok";
 }
 
 /**
@@ -679,4 +698,29 @@ export function detectShape(points) {
   }
 
   return null;
+}
+
+/**
+ * Fluid two-finger zoom. Given the zoom and finger positions when the pinch
+ * began and the fingers now, return the new zoom plus the CSS scale and
+ * translate (transform-origin 0 0, relative to the paper's top-left `origin`)
+ * that keep the content under the starting midpoint under the current midpoint.
+ */
+export function pinchFrame({ zoom, dist0, mid0, origin }, dist, mid, minZoom, maxZoom) {
+  const target = dist0 > 0 && dist > 0 ? zoom * (dist / dist0) : zoom;
+  const next = Math.min(Math.max(target, minZoom), maxZoom);
+  const scale = next / zoom;
+  return {
+    zoom: next,
+    scale,
+    tx: mid[0] - origin[0] - scale * (mid0[0] - origin[0]),
+    ty: mid[1] - origin[1] - scale * (mid0[1] - origin[1]),
+  };
+}
+
+/** The next preset zoom above (dir > 0) or below (dir < 0) `zoom`, or `zoom` itself at the ends. */
+export function stepZoom(zoom, dir, presets) {
+  const eps = 0.01;
+  if (dir > 0) return presets.find((z) => z > zoom + eps) ?? zoom;
+  return [...presets].reverse().find((z) => z < zoom - eps) ?? zoom;
 }

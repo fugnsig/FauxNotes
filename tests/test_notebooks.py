@@ -90,3 +90,16 @@ def test_patch_note_metadata_http(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_landscape_persists_and_old_clients_keep_it(tmp_path: Path) -> None:
+    store = NoteStore(tmp_path)
+    nid = store.create("Wide")["id"]
+    assert store.get_meta(nid)["landscape"] is False
+    meta = store.save(nid, parse_save_payload({"pages": [{"strokes": []}], "landscape": True}))
+    assert meta["landscape"] is True
+    assert meta["page_size"] == {"width": 1754, "height": 1240}
+    # A save without the field (older client) keeps the orientation.
+    assert store.save(nid, parse_save_payload({"pages": [{"strokes": []}]}))["landscape"] is True
+    with pytest.raises(ValidationError):
+        parse_save_payload({"pages": [{"strokes": []}], "landscape": "yes"})

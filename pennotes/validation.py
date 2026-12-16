@@ -78,6 +78,7 @@ class SavePayload:
     force: bool = False
     folder: str | None = None
     pinned: bool | None = None
+    landscape: bool | None = None
 
 
 def clean_title(value: Any) -> str:
@@ -313,6 +314,11 @@ def parse_save_payload(raw: Any) -> SavePayload:
         if not isinstance(raw["pinned"], bool):
             raise ValidationError("pinned must be true or false")
         pinned_val = raw["pinned"]
+    landscape_val: bool | None = None
+    if "landscape" in raw:
+        if not isinstance(raw["landscape"], bool):
+            raise ValidationError("landscape must be true or false")
+        landscape_val = raw["landscape"]
     return SavePayload(
         title=title,
         background=str(background),
@@ -322,4 +328,5 @@ def parse_save_payload(raw: Any) -> SavePayload:
         force=force,
         folder=folder_val,
         pinned=pinned_val,
+        landscape=landscape_val,
     )

@@ -349,6 +349,7 @@ export class OfflineVault {
       revision: model.revision,
       page_count: payload.pages.length,
       background: payload.background,
+      landscape: Boolean(payload.landscape),
       folder: payload.folder || "",
       pinned: Boolean(payload.pinned),
       offline_pending: Boolean(dirty || isLocalOnly),

@@ -792,3 +792,15 @@ test("OfflineVault.promoteLocal re-keys an offline note and keeps it queued", as
   assert.equal(rec.meta.id, "2026-01-01-000000-abcd");
   assert.equal(await v.getPendingCount(), 1);
 });
+
+test("landscape toggle marks every page for re-render and round-trips", () => {
+  const m = new NoteModel({ id: "a", pages: [{ strokes: [] }, { strokes: [] }] });
+  assert.equal(m.landscape, false);
+  m.setLandscape(true);
+  assert.deepEqual([...m.dirtyPages].sort(), [0, 1]);
+  assert.equal(m.toPayload().landscape, true);
+  assert.equal(NoteModel.fromBackup(m.toBackup()).landscape, true);
+  const other = new NoteModel({ id: "a" });
+  other.mergeRemote({ landscape: true, pages: [{ strokes: [] }] });
+  assert.equal(other.landscape, true);
+});

@@ -1,9 +1,9 @@
 // FauxNotes - the browser app. Library of notes plus the pen editor.
 import { api, ApiError, CLIENT_ID, DEVICE_ID, NetworkError, sendLive } from "./api.js";
 import {
-  PAGE_W, PAGE_H, cleanStroke, deglitchStrokeStart, drawPage, drawOcrPage, drawSegment, drawStroke,
-  hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, prepare, roundPoint, normalisePressure,
-  segmentCount, shouldRejectTouch, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt,
+  cleanStroke, deglitchStrokeStart, drawPage, drawOcrPage, drawSegment, drawStroke,
+  hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, pageSize, pinchFrame, prepare, stepZoom, touchPolicy, roundPoint, normalisePressure,
+  segmentCount, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt,
 } from "./ink.js";
 import { NoteModel, modelFromDraft } from "./model.js";
 import { installInstructions, isLocalNoteId, isMobileOrTabletDevice, isStandaloneMode, shouldShowInstallPrompt, vault } from "./offline.js";
@@ -20,7 +20,7 @@ const HIGHLIGHT_COLORS = [
 const MAX_SAVED_COLORS = 24;
 const TOOLBAR_SAVED_COLORS = 4;
 const SIZES = [[2.2, "Fine"], [3.6, "Medium"], [6, "Bold"]];
-const ZOOMS = [1, 1.25, 1.5, 2, 2.5];
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5]; // 1 = page fills the width
 const ERASER_RADIUS = 16;
 const MIN_POINT_GAP = 0.8;
 const PAN_DEADZONE = 12;
@@ -45,7 +45,7 @@ const state = {
   penOnly: prefs.penOnly,
   penOnlyAuto: prefs.penOnlyAuto,
   eraserMode: prefs.eraserMode,
-  zoomIndex: 0,
+  zoom: 1,
   scale: 1,
   canvasRect: null,
   committedDirty: true,
@@ -496,6 +496,7 @@ function serverFields(data) {
   return {
     title: data.note.title === "Untitled note" ? "" : data.note.title,
     background: data.note.background,
+    landscape: data.note.landscape === true,
     folder: data.note.folder || "",
     pinned: Boolean(data.note.pinned),
     revision: data.note.revision,
@@ -570,8 +571,9 @@ async function openNote(id, seq = state.navSeq) {
   state.page = 0;
   $("#title").value = model.title;
   $("#background").value = model.background;
+  syncOrientationButton();
   document.title = `${model.title || "Untitled note"} · FauxNotes`;
-  state.zoomIndex = 0;
+  state.zoom = 1;
   layoutCanvas();
   updateUi();
   setStatus(model.hasUnsaved() ? "unsaved" : "saved");
@@ -594,14 +596,50 @@ async function leaveEditor() {
   state.retryDelay = 0;
 }
 
-function layoutCanvas() {
-  if (!state.model) return;
+/** [width, height] of the open note's pages. */
+const pageDims = () => pageSize(state.model?.landscape);
+
+function syncOrientationButton() {
+  const on = Boolean(state.model?.landscape);
+  const b = $("#orientation");
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? "Landscape page: switch to portrait" : "Portrait page: switch to landscape";
+}
+
+/** Re-lay out the canvas after the open note's orientation changed. */
+function applyOrientation() {
+  syncOrientationButton();
+  layoutCanvas();
+  updateUi();
+}
+
+/** Page width in CSS px at zoom 1, and the zoom at which the whole page fits on screen. */
+function zoomBasis() {
+  const [pageW, pageH] = pageDims();
   const cs = getComputedStyle(stage);
   const padX = parseFloat(cs.paddingLeft || "0") + parseFloat(cs.paddingRight || "0");
-  const avail = Math.max(stage.clientWidth - padX, 200);
-  const baseW = Math.min(avail, 1100);
-  const cssW = Math.round(baseW * ZOOMS[state.zoomIndex]);
-  const cssH = Math.round((cssW * PAGE_H) / PAGE_W);
+  const padY = parseFloat(cs.paddingTop || "0") + parseFloat(cs.paddingBottom || "0");
+  const baseW = Math.min(Math.max(stage.clientWidth - padX, 200), 1100);
+  const fit = Math.max(stage.clientHeight - padY, 100) / ((baseW * pageH) / pageW);
+  return { baseW, fit };
+}
+
+/** Zoom-out floor: half size, or further if needed to see the whole page in any orientation. */
+function minZoom() {
+  return Math.max(0.1, Math.min(ZOOMS[0], zoomBasis().fit));
+}
+
+function zoomPresets() {
+  const min = minZoom();
+  return [...new Set([min, ...ZOOMS.filter((z) => z > min)])];
+}
+
+function layoutCanvas() {
+  if (!state.model) return;
+  const [pageW, pageH] = pageDims();
+  const { baseW } = zoomBasis();
+  const cssW = Math.round(baseW * state.zoom);
+  const cssH = Math.round((cssW * pageH) / pageW);
   const dpr = window.devicePixelRatio || 1;
   const backing = Math.min(dpr, 2600 / cssW, 4096 / cssH);
   canvas.style.width = `${cssW}px`;
@@ -611,7 +649,7 @@ function layoutCanvas() {
   canvas.height = Math.max(1, Math.round(cssH * backing));
   committedCanvas.width = canvas.width;
   committedCanvas.height = canvas.height;
-  state.scale = canvas.width / PAGE_W;
+  state.scale = canvas.width / pageW;
   refreshCanvasRect();
   state.committedDirty = true;
   renderFrame();
@@ -754,11 +792,11 @@ function renderFrame() {
     const preview = {
       strokes: page.strokes.map((s, idx) => (selSet.has(idx) ? translateStroke(s, sel.drag.dx, sel.drag.dy) : s)),
     };
-    drawPage(ctx, preview, state.model.background);
+    drawPage(ctx, preview, state.model.background, ...pageDims());
   } else {
     if (state.committedDirty) {
       committedCtx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-      drawPage(committedCtx, page, state.model.background);
+      drawPage(committedCtx, page, state.model.background, ...pageDims());
       state.committedDirty = false;
       state.drawnSegs = 0;
     }
@@ -842,7 +880,8 @@ function renderFrame() {
 function toPage(e) {
   const r = state.canvasRect || refreshCanvasRect();
   if (!(r.width > 0 && r.height > 0)) return [NaN, NaN];
-  return [((e.clientX - r.left) * PAGE_W) / r.width, ((e.clientY - r.top) * PAGE_H) / r.height];
+  const [pageW, pageH] = pageDims();
+  return [((e.clientX - r.left) * pageW) / r.width, ((e.clientY - r.top) * pageH) / r.height];
 }
 
 function updateUndoRedo() {
@@ -860,8 +899,9 @@ function updateUi() {
   $("#next-page").disabled = state.page >= m.pageCount - 1;
   $("#undo").disabled = !m.canUndo(state.page);
   $("#redo").disabled = !m.canRedo(state.page);
-  $("#zoom-out").disabled = state.zoomIndex === 0;
-  $("#zoom-in").disabled = state.zoomIndex === ZOOMS.length - 1;
+  const presets = zoomPresets();
+  $("#zoom-out").disabled = stepZoom(state.zoom, -1, presets) === state.zoom;
+  $("#zoom-in").disabled = stepZoom(state.zoom, 1, presets) === state.zoom;
   const wantPalette = state.tool === "highlighter" ? "highlighter" : "pen";
   if (state.paletteMode !== wantPalette) renderColorSwatches(wantPalette);
   const activeColor = wantPalette === "highlighter" ? state.highlightColor : state.color;
@@ -968,11 +1008,69 @@ function touchDistance() {
   return Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
 }
 
-function notePenActivity() {
+/** Pen hover or contact. Hover only cancels a palm pan; contact also ends a pinch, so a pen held while pinching doesn't interrupt it. */
+function notePenActivity(contact = true) {
   state.lastPenAt = Date.now();
-  // Active stylus hover/contact immediately cancels any palm pan or pinch.
   if (state.pan) state.pan = null;
-  if (state.pinch) state.pinch = null;
+  if (contact) endPinch();
+}
+
+function touchOpts(now) {
+  return { activePointerType: state.activePointerType, lastPenAt: state.lastPenAt, now, cooldownMs: PEN_COOLDOWN_MS };
+}
+
+function touchMidpoint() {
+  const [a, b] = [...state.touches.values()];
+  return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+}
+
+/** Two fingers down: start a fluid pinch. The paper is scaled with CSS until the fingers lift. */
+function startPinch() {
+  const dist = touchDistance();
+  if (dist <= 10) return;
+  const r = paper.getBoundingClientRect();
+  state.pinch = { zoom: state.zoom, dist0: dist, mid0: touchMidpoint(), origin: [r.left, r.top], frame: null, engaged: false };
+  paper.style.transformOrigin = "0 0";
+  paper.style.willChange = "transform";
+}
+
+function movePinch() {
+  const p = state.pinch;
+  if (!p || state.touches.size !== 2) return;
+  if (!p.engaged) {
+    // Deadzone: resting fingers or a palm edge never zoom; start from here so there's no jump.
+    const mid = touchMidpoint();
+    const dist = touchDistance();
+    if (Math.abs(dist - p.dist0) < PAN_DEADZONE && Math.hypot(mid[0] - p.mid0[0], mid[1] - p.mid0[1]) < PAN_DEADZONE) return;
+    p.engaged = true;
+    p.dist0 = dist;
+    p.mid0 = mid;
+  }
+  p.frame = pinchFrame(p, touchDistance(), touchMidpoint(), minZoom(), ZOOMS[ZOOMS.length - 1]);
+  paper.style.transform = `translate(${p.frame.tx}px, ${p.frame.ty}px) scale(${p.frame.scale})`;
+}
+
+/** Commit the pinch: re-render sharply at the new zoom and keep the pinched spot under the fingers. */
+function endPinch() {
+  const p = state.pinch;
+  if (!p) return;
+  state.pinch = null;
+  paper.style.transform = "";
+  paper.style.willChange = "";
+  const f = p.frame;
+  if (!f) return;
+  const before = paper.getBoundingClientRect();
+  // Fraction of the page that sat under the starting midpoint.
+  const fx = (p.mid0[0] - p.origin[0]) / Math.max(before.width, 1);
+  const fy = (p.mid0[1] - p.origin[1]) / Math.max(before.height, 1);
+  const mid = [p.origin[0] + f.tx + f.scale * (p.mid0[0] - p.origin[0]), p.origin[1] + f.ty + f.scale * (p.mid0[1] - p.origin[1])];
+  state.zoom = f.zoom;
+  layoutCanvas();
+  const after = paper.getBoundingClientRect();
+  stage.scrollLeft += after.left + fx * after.width - mid[0];
+  stage.scrollTop += after.top + fy * after.height - mid[1];
+  refreshCanvasRect();
+  updateUi();
 }
 
 function onPointerDown(e) {
@@ -986,20 +1084,19 @@ function onPointerDown(e) {
       endStroke(null);
     }
   }
+  const policy = touchPolicy(e, touchOpts(now));
   if (e.pointerType === "touch") {
-    if (shouldRejectTouch(e, { activePointerType: state.activePointerType, lastPenAt: state.lastPenAt, now, cooldownMs: PEN_COOLDOWN_MS })) {
-      return;
-    }
+    if (policy === "reject") return;
     state.touches.set(e.pointerId, [e.clientX, e.clientY]);
     if (state.touches.size === 2) {
       if (state.activePointer !== null && state.activePointerType === "touch") endStroke(null);
       if (state.activePointer !== null) return;
       state.pan = null;
-      const dist = touchDistance();
-      if (dist > 10) state.pinch = { startDist: dist, startZoomIndex: state.zoomIndex };
+      startPinch();
       return;
     }
     if (state.touches.size > 2) return;
+    if (policy === "gesture") return; // pen nearby: one finger neither draws nor scrolls
   }
   if (state.activePointer !== null) return;
   if (e.pointerType === "pen" && !state.penOnly && state.penOnlyAuto) {
@@ -1125,29 +1222,26 @@ function onPointerRawUpdate(e) {
 function onPointerMove(e) {
   const now = Date.now();
   if (e.pointerType === "pen") {
-    notePenActivity();
+    notePenActivity(e.buttons !== 0);
   } else if (e.pointerType === "touch") {
-    if (shouldRejectTouch(e, { activePointerType: state.activePointerType, lastPenAt: state.lastPenAt, now, cooldownMs: PEN_COOLDOWN_MS })) {
-      state.touches.delete(e.pointerId);
+    const policy = touchPolicy(e, touchOpts(now));
+    if (policy !== "ok") {
       if (state.pan && e.pointerId === state.pan.id) state.pan = null;
       if (e.pointerId === state.activePointer && state.activePointerType === "touch") endStroke(null);
+      // A finger of a (possible) pinch stays tracked while the pen is only near.
+      if (policy === "reject" || !state.touches.has(e.pointerId)) {
+        state.touches.delete(e.pointerId);
+        return;
+      }
+      state.touches.set(e.pointerId, [e.clientX, e.clientY]);
+      if (state.pinch) movePinch();
       return;
     }
   }
   if (e.pointerType === "touch" && state.touches.has(e.pointerId)) {
     state.touches.set(e.pointerId, [e.clientX, e.clientY]);
-    if (state.pinch && state.touches.size === 2) {
-      const dist = touchDistance();
-      if (dist > 10) {
-        const target = ZOOMS[state.pinch.startZoomIndex] * (dist / state.pinch.startDist);
-        let best = 0;
-        let bestDiff = Infinity;
-        for (let i = 0; i < ZOOMS.length; i++) {
-          const diff = Math.abs(ZOOMS[i] - target);
-          if (diff < bestDiff) { bestDiff = diff; best = i; }
-        }
-        setZoom(best);
-      }
+    if (state.pinch) {
+      movePinch();
       return;
     }
   }
@@ -1197,7 +1291,7 @@ function onPointerMove(e) {
     if (inkPresenter && state.activeTool === "pen" && !state.shapeSnapped) {
       const r = state.canvasRect || refreshCanvasRect();
       if (r.width > 0) {
-        const cssDiameter = Math.max(1, (widthAt(state.stroke.size, state.lastPressure ?? 0.5) * r.width) / PAGE_W);
+        const cssDiameter = Math.max(1, (widthAt(state.stroke.size, state.lastPressure ?? 0.5) * r.width) / pageDims()[0]);
         try {
           inkPresenter.updateInkTrailStartPoint(e, { color: state.stroke.color, diameter: cssDiameter });
         } catch { /* unsupported pointer or detached canvas */ }
@@ -1259,7 +1353,7 @@ function onPointerUp(e) {
   if (e.pointerType === "pen") notePenActivity();
   if (e.pointerType === "touch") {
     state.touches.delete(e.pointerId);
-    if (state.touches.size < 2) state.pinch = null;
+    if (state.touches.size < 2) endPinch();
   }
   if (state.pan && e.pointerId === state.pan.id) {
     try { canvas.releasePointerCapture(e.pointerId); } catch { /* already released */ }
@@ -1376,7 +1470,7 @@ function updateEraserCursor(e) {
     return;
   }
   const r = state.canvasRect || refreshCanvasRect();
-  const d = (eraserRadius() * 2 * r.width) / PAGE_W;
+  const d = (eraserRadius() * 2 * r.width) / pageDims()[0];
   eraserCursor.hidden = false;
   eraserCursor.style.width = `${d}px`;
   eraserCursor.style.height = `${d}px`;
@@ -1414,8 +1508,6 @@ function scheduleSave(delay = SAVE_DELAY) {
 }
 
 const renderCanvas = document.createElement("canvas");
-renderCanvas.width = PAGE_W;
-renderCanvas.height = PAGE_H;
 const ocrCanvas = document.createElement("canvas");
 
 function canvasToDataUrl(c, type, quality) {
@@ -1434,16 +1526,21 @@ function canvasToDataUrl(c, type, quality) {
   });
 }
 
-async function renderImages(page, background) {
+async function renderImages(page, background, landscape) {
+  const [w, h] = pageSize(landscape);
+  if (renderCanvas.width !== w || renderCanvas.height !== h) {
+    renderCanvas.width = w;
+    renderCanvas.height = h;
+  }
   const rctx = renderCanvas.getContext("2d", { alpha: false });
   rctx.setTransform(1, 0, 0, 1, 0, 0);
-  drawPage(rctx, page, background);
+  drawPage(rctx, page, background, w, h);
   const [png, jpg] = await Promise.all([
     canvasToDataUrl(renderCanvas, "image/png"),
     canvasToDataUrl(renderCanvas, "image/jpeg", 0.88),
   ]);
   const out = { png, jpg };
-  const bounds = pageInkBounds(page);
+  const bounds = pageInkBounds(page, 48, w, h);
   if (bounds) {
     ocrCanvas.width = bounds.w;
     ocrCanvas.height = bounds.h;
@@ -1458,7 +1555,7 @@ async function renderImages(page, background) {
 async function addPageImages(payload, indices) {
   payload.images = {};
   for (const i of indices) {
-    payload.images[String(i)] = await renderImages(payload.pages[i], payload.background);
+    payload.images[String(i)] = await renderImages(payload.pages[i], payload.background, payload.landscape);
     if (indices.length > 1) await nextFrame();
   }
 }
@@ -2243,11 +2340,13 @@ async function autoMergeOnConflict(m) {
   try {
     const data = await api("GET", `/api/notes/${encodeURIComponent(m.id)}`);
     if (state.model !== m) return false;
+    const wasLandscape = m.landscape;
     m.mergeRemote(serverFields(data));
     clearSelection(); // the merge reorders strokes, so selected indices would point at others
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
+    if (m.landscape !== wasLandscape) applyOrientation();
     $("#conflict").hidden = true;
     redraw();
     updateUi();
@@ -2266,11 +2365,13 @@ async function syncCurrentNote(id) {
     const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`);
     if (state.model !== m || state.activePointer !== null || state.saving.has(m)) return;
     if (data.note.revision < m.revision) return;
+    const wasLandscape = m.landscape;
     const res = m.mergeRemote(serverFields(data));
     clearSelection(); // the merge reorders strokes, so selected indices would point at others
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
+    if (m.landscape !== wasLandscape) applyOrientation();
     document.title = `${m.title || "Untitled note"} · FauxNotes`;
     $("#conflict").hidden = true;
     if (res.hadLocal) {
@@ -2649,6 +2750,13 @@ function wire() {
     scheduleSave();
   });
   $("#title").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
+  $("#orientation").addEventListener("click", () => {
+    if (!state.model) return;
+    clearSelection();
+    state.model.setLandscape(!state.model.landscape);
+    applyOrientation();
+    scheduleSave();
+  });
   $("#background").addEventListener("change", (e) => {
     if (!state.model) return;
     state.model.setBackground(e.target.value);
@@ -2724,8 +2832,9 @@ function wire() {
     updateUi();
     toast(state.eraserMode === "precision" ? "Precision eraser: erases only what you touch." : "Whole-stroke eraser: removes entire touched strokes.");
   });
-  $("#zoom-in").addEventListener("click", () => setZoom(state.zoomIndex + 1));
-  $("#zoom-out").addEventListener("click", () => setZoom(state.zoomIndex - 1));
+  wireToolbarHints();
+  $("#zoom-in").addEventListener("click", () => setZoom(stepZoom(state.zoom, 1, zoomPresets())));
+  $("#zoom-out").addEventListener("click", () => setZoom(stepZoom(state.zoom, -1, zoomPresets())));
 
   $("#menu-btn").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -2756,7 +2865,7 @@ function wire() {
   });
 
   canvas.addEventListener("pointerenter", (e) => {
-    if (e.pointerType === "pen") notePenActivity();
+    if (e.pointerType === "pen") notePenActivity(false);
   });
   canvas.addEventListener("pointerdown", onPointerDown);
   if (HAS_POINTER_RAW) canvas.addEventListener("pointerrawupdate", onPointerRawUpdate);
@@ -2819,12 +2928,30 @@ function wire() {
   window.addEventListener("hashchange", route);
 }
 
-function setZoom(i) {
-  const next = Math.min(Math.max(i, 0), ZOOMS.length - 1);
-  if (next === state.zoomIndex) return;
+/** Show fades/chevrons at the toolbar's edges while there are more tools to scroll to; tapping one scrolls. */
+function wireToolbarHints() {
+  const tb = $(".toolbar");
+  const left = $("#toolbar-more-left");
+  const right = $("#toolbar-more-right");
+  const update = () => {
+    const max = tb.scrollWidth - tb.clientWidth;
+    left.hidden = tb.scrollLeft <= 2;
+    right.hidden = tb.scrollLeft >= max - 2;
+  };
+  tb.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  if (window.ResizeObserver) new ResizeObserver(update).observe(tb); // also fires when the editor is shown
+  left.addEventListener("click", () => tb.scrollBy({ left: -tb.clientWidth * 0.7, behavior: "smooth" }));
+  right.addEventListener("click", () => tb.scrollBy({ left: tb.clientWidth * 0.7, behavior: "smooth" }));
+  update();
+}
+
+function setZoom(z) {
+  const next = Math.min(Math.max(z, minZoom()), ZOOMS[ZOOMS.length - 1]);
+  if (next === state.zoom) return;
   const fx = stage.scrollLeft / Math.max(stage.scrollWidth, 1);
   const fy = stage.scrollTop / Math.max(stage.scrollHeight, 1);
-  state.zoomIndex = next;
+  state.zoom = next;
   layoutCanvas();
   stage.scrollLeft = fx * stage.scrollWidth;
   stage.scrollTop = fy * stage.scrollHeight;

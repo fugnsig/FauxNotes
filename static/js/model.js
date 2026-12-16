@@ -8,10 +8,11 @@ export const MAX_STROKES_PER_PAGE = 20000;
 const MAX_HISTORY = 200;
 
 export class NoteModel {
-  constructor({ id, title = "", background = "lined", folder = "", pinned = false, revision = 0, pages = [] } = {}) {
+  constructor({ id, title = "", background = "lined", landscape = false, folder = "", pinned = false, revision = 0, pages = [] } = {}) {
     this.id = id;
     this.title = title;
     this.background = BACKGROUNDS.includes(background) ? background : "lined";
+    this.landscape = landscape === true;
     this.folder = typeof folder === "string" ? folder.slice(0, 60) : "";
     this.pinned = Boolean(pinned);
     this.revision = revision;
@@ -400,6 +401,17 @@ export class NoteModel {
   setBackground(bg) {
     if (!BACKGROUNDS.includes(bg) || bg === this.background) return;
     this.background = bg;
+    this._allPagesChanged();
+  }
+
+  /** Switch the whole note between portrait and landscape; ink keeps its coordinates. */
+  setLandscape(on) {
+    if (Boolean(on) === this.landscape) return;
+    this.landscape = Boolean(on);
+    this._allPagesChanged();
+  }
+
+  _allPagesChanged() {
     this.changeCounter++;
     this._metaChange = this.changeCounter;
     for (let k = 0; k < this.pages.length; k++) {
@@ -417,6 +429,7 @@ export class NoteModel {
     return {
       title: this.title,
       background: this.background,
+      landscape: this.landscape,
       folder: this.folder,
       pinned: this.pinned,
       revision: this.revision,
@@ -473,7 +486,7 @@ export class NoteModel {
    * Merge a remote note snapshot in-place, preserving local undo history and
    * combining concurrent stroke edits by stroke ID without conflict banners.
    */
-  mergeRemote({ title, background, folder, pinned, revision, pages } = {}) {
+  mergeRemote({ title, background, landscape, folder, pinned, revision, pages } = {}) {
     const remotePages = (Array.isArray(pages) && pages.length ? pages : [{ strokes: [] }]).map((p) =>
       Array.isArray(p?.strokes) ? p.strokes.filter(isUsableStroke) : [],
     );
@@ -483,6 +496,7 @@ export class NoteModel {
     if (!this.metaDirty) {
       if (typeof title === "string") this.title = title;
       if (BACKGROUNDS.includes(background)) this.background = background;
+      if (typeof landscape === "boolean") this.landscape = landscape;
       if (typeof folder === "string") this.folder = folder.slice(0, 60);
       if (typeof pinned === "boolean") this.pinned = pinned;
     }
@@ -598,6 +612,7 @@ export function modelFromDraft(rec) {
     id: rec.id,
     title: meta.title === "Untitled note" ? "" : meta.title || "",
     background: meta.background || "lined",
+    landscape: meta.landscape === true,
     folder: meta.folder || "",
     pinned: Boolean(meta.pinned),
     revision: meta.revision || 0,
