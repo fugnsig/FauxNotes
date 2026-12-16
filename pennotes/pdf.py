@@ -103,8 +103,7 @@ def build_pdf(jpeg_pages: Sequence[bytes], title: str = "Note") -> bytes:
         kids.append(
             add(
                 b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] "
-                b"/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>"
-                % (pages, pw, ph, img, stream)
+                b"/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>" % (pages, pw, ph, img, stream)
             )
         )
     objects[pages - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (

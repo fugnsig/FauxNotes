@@ -54,7 +54,7 @@ DANGER = "#F06A6A"
 def is_already_running(port: int) -> bool:
     url = f"http://127.0.0.1:{port}/api/health"
     try:
-        with urllib.request.urlopen(url, timeout=1.0) as resp:  # noqa: S310
+        with urllib.request.urlopen(url, timeout=1.0) as resp:
             return bool(resp.status == 200)
     except OSError:
         return False

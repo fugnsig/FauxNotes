@@ -124,6 +124,7 @@ Add to `claude_desktop_config.json` (**Settings -> Developer -> Edit Config**) a
 | **Zoom** | Smooth two-finger pinch (fingers only; also pans). Works with the pen held in your hand, but pen contact always ends the pinch and the pen wins. Zoom out down to half size, or further until the whole page fits on screen in either orientation. Or use the **+** / **-** buttons. |
 | **Portrait / Landscape** (rotate icon) | Turns every page of the note sideways. Existing ink stays where it is: ink past the new edge is hidden, not lost, and comes back when you switch back. PDF pages follow the orientation. |
 | **Undo / Redo** | Toolbar buttons, or **Ctrl+Z** / **Ctrl+Y**. |
+| **More tools** | On narrow screens the toolbar scrolls sideways; a fade and arrow mark the side with more tools. Swipe it, or tap the arrow. |
 | **Esc** | Closes the **⋯** menu, or clears a lasso selection. |
 | **Pages** | Arrows or **Page Up / Page Down** to switch pages; click the **1 / N** counter to open the page overview & reorder strip; **+** to insert a page; **⋯** menu to clear, delete, or open as PDF. |
 | **Live / Follow pill** | Shows connected devices (`Live · 2`). Click in the editor toolbar to toggle auto-following page switches from other devices. |

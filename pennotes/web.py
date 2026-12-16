@@ -266,6 +266,7 @@ class PenNotesServer(ThreadingHTTPServer):
         self,
         address: tuple[str, int],
         store: NoteStore,
+        *,
         static_dir: Path = STATIC_DIR,
         extra_names: Iterable[str] | None = None,
         mdns_name: str | None = None,

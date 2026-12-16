@@ -183,11 +183,11 @@ class TrayIcon:
         self,
         *,
         tooltip: str = "FauxNotes",
-        on_open: Callable[[], None],
+        on_open: Callable[[], object],
         on_quit: Callable[[], None],
         on_show: Callable[[], None] | None = None,
         on_folder: Callable[[], None] | None = None,
-        on_settings: Callable[[], None] | None = None,
+        on_settings: Callable[[], object] | None = None,
     ) -> None:
         self._tooltip = tooltip[:127]
         self._on_open = on_open
@@ -396,7 +396,7 @@ class TrayIcon:
             finally:
                 user32.DestroyMenu(menu)
 
-        def invoke(fn: Callable[[], None] | None) -> None:
+        def invoke(fn: Callable[[], object] | None) -> None:
             if fn is not None:
                 threading.Thread(target=fn, daemon=True).start()
 
