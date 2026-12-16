@@ -74,7 +74,7 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 }
 .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
 .brand h1 { font-size: 16px; font-weight: 600; }
-.brand-icon { width: 30px; height: 30px; display: block; flex: none; object-fit: contain; }
+.brand-icon { width: 40px; height: 40px; display: block; flex: none; object-fit: contain; scale: 1.15; } /* icon.png has ~8% transparent margin per side */
 
 .search {
   display: flex; align-items: center; gap: 8px;
@@ -544,7 +544,7 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
     gap: 4px;
     padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
   }
-  .brand-icon { width: 26px; height: 26px; }
+  .brand-icon { width: 34px; height: 34px; }
   #lib-live-pill .live-label { display: none; }
   #lib-live-pill { padding: 0 6px; height: 22px; }
   #prev-page, #next-page { display: none; }
