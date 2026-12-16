@@ -485,6 +485,9 @@ class NoteStore:
                         raise
                     time.sleep(delay)
                     delay = min(delay * 2, 0.25)
+            # A move keeps the folder's old mtime; stamp it so the 30-day trash clock starts now.
+            with contextlib.suppress(OSError):
+                os.utime(target)
             with self._locks_guard:
                 self._locks.pop(note_id, None)
 

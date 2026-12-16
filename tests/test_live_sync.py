@@ -370,3 +370,15 @@ def test_trash_retention_auto_purge_and_empty_api(tmp_path: Path) -> None:
         server.events.close()
         server.shutdown()
         server.server_close()
+
+
+def test_deleting_long_unedited_note_starts_fresh_trash_clock(tmp_path: Path) -> None:
+    import os
+
+    store = NoteStore(tmp_path / "notes")
+    note = store.create("Old note")
+    old = time.time() - 45 * 86400
+    os.utime(store.folder(note["id"]), (old, old))
+    store.delete(note["id"])
+    assert store.purge_expired_trash(max_age_days=30) == 0
+    assert store.trash_info()["count"] == 1

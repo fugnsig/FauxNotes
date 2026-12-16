@@ -278,8 +278,12 @@ class PenNotesServer(ThreadingHTTPServer):
         self.mdns_name: str | None = None
         self.on_reconfigure = on_reconfigure
         self.pin_hash = saved_pin_hash() if pin_hash is None else pin_hash
-        self._sessions: set[str] = set()
+        self._sessions: dict[str, None] = {}  # dict keeps login order, so the oldest is dropped first
         self._sessions_lock = threading.Lock()
+        # Guesses are checked one at a time and each failure waits longer, so
+        # parallel requests cannot brute-force a short passcode.
+        self._unlock_lock = threading.Lock()
+        self._failed_unlocks = 0
         self.events = EventHub()
         if mdns_name:
             cleaned_mdns = mdns_name.strip().lower().rstrip(".")
@@ -295,9 +299,9 @@ class PenNotesServer(ThreadingHTTPServer):
     def create_session(self) -> str:
         token = secrets.token_urlsafe(32)
         with self._sessions_lock:
-            if len(self._sessions) > 64:
-                self._sessions.clear()
-            self._sessions.add(token)
+            if len(self._sessions) >= 64:
+                self._sessions.pop(next(iter(self._sessions)))
+            self._sessions[token] = None
         return token
 
     def has_session(self, token: str | None) -> bool:
@@ -310,11 +314,20 @@ class PenNotesServer(ThreadingHTTPServer):
         if not token:
             return
         with self._sessions_lock:
-            self._sessions.discard(token)
+            self._sessions.pop(token, None)
 
     def clear_sessions(self) -> None:
         with self._sessions_lock:
             self._sessions.clear()
+
+    def check_unlock(self, pin: str) -> bool:
+        with self._unlock_lock:
+            if not self.pin_hash or verify_pin(pin, self.pin_hash):
+                self._failed_unlocks = 0
+                return True
+            self._failed_unlocks += 1
+            time.sleep(min(0.35 * self._failed_unlocks, 5.0))
+            return False
 
     def server_close(self) -> None:
         self.events.close()
@@ -579,8 +592,7 @@ class Handler(BaseHTTPRequestHandler):
             pin = data.get("pin", "") if isinstance(data, dict) else ""
             if not isinstance(pin, str):
                 raise ValidationError("passcode must be text")
-            if self.server.pin_hash and not verify_pin(pin, self.server.pin_hash):
-                time.sleep(0.35)
+            if not self.server.check_unlock(pin):
                 raise HttpError(HTTPStatus.UNAUTHORIZED, "incorrect passcode")
             token = self.server.create_session()
             cookie = f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"
@@ -638,29 +650,6 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._read_json(MAX_SMALL_BODY)
                 if not isinstance(data, dict):
                     raise ValidationError("settings must be an object")
-                extra_headers: dict[str, str] | None = None
-                pin_changed = False
-                new_pin_hash: str | None = None
-                if "pin" in data:
-                    raw_pin = data["pin"]
-                    if not isinstance(raw_pin, str):
-                        raise ValidationError("passcode must be text")
-                    trimmed = raw_pin.strip()
-                    if trimmed:
-                        if len(trimmed) < 4 or len(trimmed) > 64:
-                            raise ValidationError("passcode must be between 4 and 64 characters")
-                        new_pin_hash = hash_pin(trimmed)
-                        self.server.pin_hash = new_pin_hash
-                        self.server.clear_sessions()
-                        token = self.server.create_session()
-                        extra_headers = {"Set-Cookie": f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"}
-                        pin_changed = True
-                    else:
-                        new_pin_hash = ""
-                        self.server.pin_hash = ""
-                        self.server.clear_sessions()
-                        pin_changed = True
-
                 raw_port = data.get("port", self.server.server_port)
                 if isinstance(raw_port, bool) or not isinstance(raw_port, int) or not (1 <= raw_port <= 65535):
                     raise ValidationError("port must be a whole number between 1 and 65535")
@@ -681,7 +670,25 @@ class Handler(BaseHTTPRequestHandler):
                             f"Another program on your computer is already using port {raw_port}. "
                             "Try a different number, such as 8008 or 8080.",
                         )
+                new_pin_hash: str | None = None
+                if "pin" in data:
+                    raw_pin = data["pin"]
+                    if not isinstance(raw_pin, str):
+                        raise ValidationError("passcode must be text")
+                    trimmed = raw_pin.strip()
+                    if trimmed and (len(trimmed) < 4 or len(trimmed) > 64):
+                        raise ValidationError("passcode must be between 4 and 64 characters")
+                    new_pin_hash = hash_pin(trimmed) if trimmed else ""
                 save_settings(raw_port, clean_mdns, pin_hash=new_pin_hash)
+                # Only touch the live passcode once everything is checked and saved.
+                pin_changed = new_pin_hash is not None
+                extra_headers: dict[str, str] | None = None
+                if new_pin_hash is not None:
+                    self.server.pin_hash = new_pin_hash
+                    self.server.clear_sessions()
+                    if new_pin_hash:
+                        token = self.server.create_session()
+                        extra_headers = {"Set-Cookie": f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"}
                 self._json(
                     HTTPStatus.OK,
                     {
