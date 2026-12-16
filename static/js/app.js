@@ -2553,6 +2553,13 @@ function wire() {
     pickerState.v = Math.min(Math.max(Number(e.target.value) / 100, 0), 1);
     syncColorDialogUi();
   });
+  // Enter would otherwise "submit" via the form's first button, Close, and drop the colour.
+  $("#color-hex").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("#color-apply").click();
+    }
+  });
   $("#color-hex").addEventListener("input", (e) => {
     const norm = normalizeHex(e.target.value);
     if (!norm) return;
@@ -2772,6 +2779,7 @@ function wire() {
       e.preventDefault();
       $("#sel-delete").click();
     }
+    else if (k === "escape" && !$("#menu").hidden) { closeMenu(); $("#menu-btn").focus(); }
     else if (k === "escape" && state.selection) { clearSelection(); redraw(); updateUi(); }
     else if (k === "pagedown" || (k === "arrowright" && !mod)) goToPage(state.page + 1);
     else if (k === "pageup" || (k === "arrowleft" && !mod)) goToPage(state.page - 1);

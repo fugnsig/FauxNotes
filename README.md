@@ -123,6 +123,7 @@ Add to `claude_desktop_config.json` (**Settings -> Developer -> Edit Config**) a
 | **Pen only** (hand icon) | Fingers scroll, only the stylus draws. Activates automatically on first stylus touch. |
 | **Zoom** | Two-finger pinch-to-zoom on touch screens, or **+** / **-** buttons. |
 | **Undo / Redo** | Toolbar buttons, or **Ctrl+Z** / **Ctrl+Y**. |
+| **Esc** | Closes the **⋯** menu, or clears a lasso selection. |
 | **Pages** | Arrows or **Page Up / Page Down** to switch pages; click the **1 / N** counter to open the page overview & reorder strip; **+** to insert a page; **⋯** menu to clear, delete, or open as PDF. |
 | **Live / Follow pill** | Shows connected devices (`Live · 2`). Click in the editor toolbar to toggle auto-following page switches from other devices. |
 | **Delete note** | Moves the note to `notes\.trash` (recoverable on your PC for 30 days from deletion, or empty anytime in Settings). |

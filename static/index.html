@@ -116,16 +116,16 @@
         <button id="add-page" class="icon-btn" type="button" title="Add a page after this one" aria-label="Add page"><svg class="icon"><use href="#i-plus"/></svg></button>
       </nav>
       <div class="menu-wrap">
-        <button id="menu-btn" class="icon-btn" type="button" title="More" aria-label="More" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
-        <div id="menu" class="menu" role="menu" hidden>
-          <button id="menu-pin" class="menu-item" type="button" role="menuitem" data-action="toggle-pin"><svg class="icon"><use href="#i-pin"/></svg><span>Pin note</span></button>
-          <button class="menu-item" type="button" role="menuitem" data-action="notebook"><svg class="icon"><use href="#i-folder"/></svg>Set notebook…</button>
-          <button class="menu-item" type="button" role="menuitem" data-action="pdf"><svg class="icon"><use href="#i-file"/></svg>Open as PDF</button>
+        <button id="menu-btn" class="icon-btn" type="button" title="More" aria-label="More" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
+        <div id="menu" class="menu" hidden>
+          <button id="menu-pin" class="menu-item" type="button" data-action="toggle-pin"><svg class="icon"><use href="#i-pin"/></svg><span>Pin note</span></button>
+          <button class="menu-item" type="button" data-action="notebook"><svg class="icon"><use href="#i-folder"/></svg>Set notebook…</button>
+          <button class="menu-item" type="button" data-action="pdf"><svg class="icon"><use href="#i-file"/></svg>Open as PDF</button>
           <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" type="button" role="menuitem" data-action="clear-page"><svg class="icon"><use href="#i-clear"/></svg>Clear this page</button>
-          <button class="menu-item danger" type="button" role="menuitem" data-action="delete-page"><svg class="icon"><use href="#i-trash"/></svg>Delete this page</button>
+          <button class="menu-item" type="button" data-action="clear-page"><svg class="icon"><use href="#i-clear"/></svg>Clear this page</button>
+          <button class="menu-item danger" type="button" data-action="delete-page"><svg class="icon"><use href="#i-trash"/></svg>Delete this page</button>
           <div class="menu-sep" role="separator"></div>
-          <button class="menu-item danger" type="button" role="menuitem" data-action="delete-note"><svg class="icon"><use href="#i-trash"/></svg>Delete note</button>
+          <button class="menu-item danger" type="button" data-action="delete-note"><svg class="icon"><use href="#i-trash"/></svg>Delete note</button>
         </div>
       </div>
     </header>
@@ -195,7 +195,7 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
-  <dialog id="confirm" class="dialog">
+  <dialog id="confirm" class="dialog" aria-labelledby="confirm-title">
     <form method="dialog">
       <h2 id="confirm-title">Are you sure?</h2>
       <p id="confirm-body"></p>
@@ -273,7 +273,7 @@
           <span id="settings-pin-badge" class="badge">Off</span>
         </div>
         <div class="pin-row">
-          <input id="settings-pin" type="password" maxlength="64" autocomplete="new-password" placeholder="Enter 4+ characters to lock">
+          <input id="settings-pin" type="password" aria-label="Wi-Fi passcode" maxlength="64" autocomplete="new-password" placeholder="Enter 4+ characters to lock">
           <button id="settings-pin-clear" class="btn btn-small" type="button" hidden>Remove</button>
         </div>
         <small class="settings-hint">Stops others on the same Wi-Fi from opening your notes without your passcode.</small>
