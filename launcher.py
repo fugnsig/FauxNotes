@@ -145,7 +145,11 @@ def allow_firewall_port(port: int) -> bool:
         f"New-NetFirewallRule -DisplayName 'FauxNotes' -Direction Inbound -Protocol TCP "
         f"-LocalPort {int(port)} -Action Allow -Profile Private"
     )
-    ps = f"Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command',\"{cmd}\""
+    # -PassThru + exit code: a cancelled UAC prompt or a failed rule must report False.
+    ps = (
+        "try { $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ErrorAction Stop "
+        f"-ArgumentList '-NoProfile','-Command',\"{cmd}\"; exit $p.ExitCode }} catch {{ exit 1 }}"
+    )
     try:
         res = subprocess.run(  # noqa: S603
             ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],  # noqa: S607
@@ -364,6 +368,28 @@ def run_gui(port: int, mdns_name: str, notes_dir: str | None, auto_open: bool, s
         else:
             webbrowser.open(ctrl.store.root.as_uri())
 
+    def update_firewall(p: int, parent: Any) -> None:
+        if allow_firewall_port(p):
+            messagebox.showinfo("FauxNotes", f"Windows Firewall updated for port {p} on Private Wi-Fi.", parent=parent)
+        else:
+            messagebox.showwarning(
+                "FauxNotes",
+                f"Windows Firewall was not changed, so your tablet may not reach port {p}.",
+                parent=parent,
+            )
+
+    def offer_firewall(p: int) -> None:
+        """The firewall rule allows one port, so a port change must move it too."""
+        if os.name != "nt":
+            return
+        show_window()
+        if messagebox.askyesno(
+            "FauxNotes",
+            f"FauxNotes now uses port {p}.\n\nAllow port {p} through Windows Firewall so your tablet can still connect?",
+            parent=root,
+        ):
+            update_firewall(p, root)
+
     def open_settings() -> None:
         dlg = tk.Toplevel(root)
         dlg.title("FauxNotes Settings")
@@ -437,12 +463,7 @@ def run_gui(port: int, mdns_name: str, notes_dir: str | None, auto_open: bool, s
             def do_firewall() -> None:
                 p_try = port_var.get().strip()
                 p_num = int(p_try) if p_try.isdigit() and 1 <= int(p_try) <= 65535 else int(state["port"])
-                allow_firewall_port(p_num)
-                messagebox.showinfo(
-                    "FauxNotes",
-                    f"Windows Firewall updated for port {p_num} on Private Wi-Fi.",
-                    parent=dlg,
-                )
+                update_firewall(p_num, dlg)
 
             make_btn(extra_row, "Add Desktop Shortcut", do_desktop).pack(
                 side="left", fill="x", expand=True, padx=(0, 6)
@@ -476,8 +497,10 @@ def run_gui(port: int, mdns_name: str, notes_dir: str | None, auto_open: bool, s
                 state["ip"] = ip
                 save_settings(ap, str(state["mdns"]), start_minimised=minimised_var.get())
                 refresh_labels()
-            else:
-                save_settings(int(state["port"]), str(state["mdns"]), start_minimised=minimised_var.get())
+                dlg.destroy()
+                offer_firewall(ap)
+                return
+            save_settings(int(state["port"]), str(state["mdns"]), start_minimised=minimised_var.get())
             dlg.destroy()
 
         btn_row = tk.Frame(box, bg=BG)
@@ -507,12 +530,17 @@ def run_gui(port: int, mdns_name: str, notes_dir: str | None, auto_open: bool, s
                 ap, am, ip = ctrl.start(new_port, new_mdns)
             except OSError:
                 ctrl.start(int(state["port"]), str(state["mdns"]))
+                # The browser already saved the new port; put back the one we really run on.
+                save_settings(int(state["port"]), str(state["mdns"]))
                 return
+            port_changed = ap != int(state["port"])
             state["port"] = ap
             state["mdns"] = new_mdns
             state["active_mdns"] = am
             state["ip"] = ip
             refresh_labels()
+            if port_changed:
+                offer_firewall(ap)
 
         root.after(0, _apply)
 
@@ -598,15 +626,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         try:
-            return run_gui(
-                args.port,
-                args.mdns_name,
-                args.notes_dir,
-                auto_open=not args.no_open and not start_minimised,
-                start_minimised=start_minimised,
-            )
-        except Exception:  # noqa: BLE001
-            # Fall back to console server if tkinter is unavailable.
+            import tkinter  # noqa: F401, PLC0415
+        except ImportError:
+            # No tkinter (some Python installs): fall back to the console server.
+            # Only this case: other errors must surface, not become a "port in use" retry.
             import server as cli_server  # noqa: PLC0415
 
             cli_args = ["--port", str(args.port), "--mdns-name", args.mdns_name]
@@ -615,6 +638,13 @@ def main(argv: list[str] | None = None) -> int:
             if not args.no_open:
                 cli_args.append("--open")
             return cli_server.main(cli_args)
+        return run_gui(
+            args.port,
+            args.mdns_name,
+            args.notes_dir,
+            auto_open=not args.no_open and not start_minimised,
+            start_minimised=start_minimised,
+        )
     finally:
         _release_instance_mutex(mutex)
 

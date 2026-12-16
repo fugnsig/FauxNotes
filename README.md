@@ -37,8 +37,8 @@ Nothing is hosted in the cloud and no Android app install is required. A lightwe
 - **Scan-to-connect pairing:** Built-in click-to-zoom QR code dialog and zero-config `http://notes.local:8008` address (with point-and-click port switching in Settings, including port `80` for `http://notes.local`).
 - **AI-ready OCR via MCP:** Every page saves both a faithful full-page PNG/PDF and a clean, background-free, whitespace-cropped OCR PNG for vision models, with automatic stale-transcription detection when a note is edited.
 - **Offline-first anywhere:** IndexedDB local vault (with automatic 50-note LRU cache pruning) + Service Worker (`/sw.js`) let you browse cached notes, create brand new notes, and write offline away from home Wi-Fi. Everything queues locally (`Queued` badge) and syncs automatically to your PC with stroke-level merging the moment you're back on your home network.
-- **Never loses work & clean storage:** Atomic crash-safe file writes on the PC, 30-day automatic `.trash/` purge + one-click **Empty trash** in Settings, IndexedDB + localStorage safety vault on the tablet, and automatic stroke-level merging if two devices edit the same note simultaneously.
-- **Optional Wi-Fi passcode:** Lock access on shared networks with a salted PBKDF2-SHA256 passcode in Settings.
+- **Never loses work & clean storage:** Atomic crash-safe file writes on the PC, automatic `.trash/` purge 30 days after a note is deleted + one-click **Empty trash** in Settings, IndexedDB + localStorage safety vault on the tablet, and automatic stroke-level merging if two devices edit the same note simultaneously.
+- **Optional Wi-Fi passcode:** Lock access on shared networks with a salted PBKDF2-SHA256 passcode in Settings. Wrong guesses are checked one at a time and slow down with each failure, so short passcodes can't be brute-forced quickly.
 - **Zero runtime dependencies:** Web server, MCP server, PDF writer, mDNS responder, QR code generator, desktop launcher, and Windows system tray all run on the Python standard library.
 
 ---
@@ -68,6 +68,8 @@ Click the **Settings** gear icon in FauxNotes (or right-click the Windows tray i
 - Pick **Simple address** (port `80` -> `http://notes.local`), **Standard** (port `8008`), or any custom port (`1`-`65535`) and `.local` name.
 - Optionally set a **Wi-Fi passcode** to protect your notes on shared networks.
 - Changes save to `settings.json`, switch live without restarting manually, and update the QR code automatically.
+- **After a port change**, the desktop window asks to move the Windows Firewall rule to the new port. Click **Yes**, then **Yes** on the Windows permission box, or the tablet can't reach the new port.
+- If the tablet still has notes marked **Queued**, let them sync first: the browser keeps offline notes per address, so the port can't change while notes are waiting.
 
 ---
 
@@ -123,7 +125,7 @@ Add to `claude_desktop_config.json` (**Settings -> Developer -> Edit Config**) a
 | **Undo / Redo** | Toolbar buttons, or **Ctrl+Z** / **Ctrl+Y**. |
 | **Pages** | Arrows or **Page Up / Page Down** to switch pages; click the **1 / N** counter to open the page overview & reorder strip; **+** to insert a page; **⋯** menu to clear, delete, or open as PDF. |
 | **Live / Follow pill** | Shows connected devices (`Live · 2`). Click in the editor toolbar to toggle auto-following page switches from other devices. |
-| **Delete note** | Moves the note to `notes\.trash` (recoverable for 30 days on your PC, or empty anytime in Settings). |
+| **Delete note** | Moves the note to `notes\.trash` (recoverable on your PC for 30 days from deletion, or empty anytime in Settings). |
 
 ---
 
@@ -142,11 +144,11 @@ notes/
     transcription.meta.json   revision when transcription was saved
     _ocr/page-01.png          clean, background-free, ink-cropped PNGs for AI OCR
     _pdf/page-01.jpg          JPEG copies used to assemble note.pdf
-  .trash/                     deleted notes (auto-purged after 30 days, or empty anytime in Settings)
+  .trash/                     deleted notes (auto-purged 30 days after deletion, or empty anytime in Settings)
 ```
 
 - **Custom notes folder:** Pass `--notes-dir "D:\My Notes"` to both `server.py` and `mcp_server.py`, or set the `PEN_NOTES_DIR` environment variable.
-- **Security:** Local-network only (or `--local-only` for PC-only), optional PBKDF2-SHA256 Wi-Fi passcode with `HttpOnly; SameSite=Strict` cookies, strict Content Security Policy, Host/Origin DNS-rebinding & CSRF protection, strict payload & PNG/JPEG validation, and atomic temp-file + `fsync` writes.
+- **Security:** Local-network only (or `--local-only` for PC-only), optional PBKDF2-SHA256 Wi-Fi passcode (rate-limited guesses) with `HttpOnly; SameSite=Strict` cookies, strict Content Security Policy, Host/Origin DNS-rebinding & CSRF protection, strict payload & PNG/JPEG validation, and atomic temp-file + `fsync` writes.
 
 ---
 
@@ -157,7 +159,10 @@ notes/
 | Tablet says "site can't be reached" | Ensure both devices are on the same Wi-Fi. Open **Settings** in the desktop launcher and click **Allow in Firewall**, or set your Windows Wi-Fi profile to **Private**. |
 | `notes.local` doesn't resolve on an older device | Scan the **QR code** in **Connect tablet** or use the backup IP address shown underneath it. |
 | Port already in use | Open **Settings** and switch to another port (such as `8009` or `8080`). |
-| "Changed on another device" banner | The note was edited elsewhere. Choose **Load the latest** or **Keep my version**. |
+| Tablet can't connect after changing the port | The firewall rule still allows the old port. Open **Settings** in the desktop launcher and click **Allow in Firewall**. |
+| "Let your queued notes sync to the PC first" when changing the port | Notes created or edited offline are still waiting. Reconnect to the same Wi-Fi, wait for the **Queued** badges to clear, then change the port. |
+| "Couldn't sync offline notes" message | The PC refused an offline note. The note stays safe on the tablet and is retried on the next sync; open it to save it directly. |
+| "Changed on another device" banner | The note was edited elsewhere. Choose **Load the latest** (drops this device's unsaved changes to that note) or **Keep my version**. |
 
 ---
 
@@ -174,7 +179,7 @@ python -m pytest                                  # unit, HTTP, MCP, mDNS, QR, t
 ruff check . && ruff format --check . && mypy
 
 npm install                                       # @napi-rs/canvas + ESLint for browser tests
-npm test                                          # drawing, note model, and end-to-end tests
+npm test                                          # drawing, note model, and end-to-end tests (uses `py` on Windows, `python3` elsewhere; override with PYTHON=...)
 npm run lint
 
 PENNOTES_FUZZ_SCALE=20 python -m pytest -k fuzz   # extended fuzzing run
@@ -210,7 +215,7 @@ tests/              pytest + hypothesis suites; tests/js for Node tests
 | `GET` | `/api/connect` | Local, `.local`, and LAN IP addresses |
 | `GET` | `/api/connect/qr.svg` | Dynamic QR code SVG for the active port |
 | `GET` / `PUT` | `/api/settings` | Read (including trash stats) or live-switch `{port, mdns_name, pin}` |
-| `GET` / `DELETE` | `/api/trash` | Inspect or permanently empty `notes/.trash` (also auto-purges after 30 days) |
+| `GET` / `DELETE` | `/api/trash` | Inspect or permanently empty `notes/.trash` (also auto-purges 30 days after deletion) |
 | `GET` | `/sw.js` | Service Worker for offline PWA app-shell caching |
 | `GET` / `POST` | `/api/auth/status`, `/api/auth/unlock`, `/api/auth/lock` | Optional Wi-Fi passcode session auth |
 | `GET` | `/api/events` | Real-time Server-Sent Events stream (per-device `?device=` presence, live strokes, note updates, `Last-Event-ID` replay) |

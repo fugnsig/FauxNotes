@@ -45,7 +45,7 @@ echo.
 set /p FIREWALL="  Step 3: Allow your tablet to connect through Windows Firewall? (Y/N): "
 if /i "%FIREWALL%"=="Y" (
   echo   A Windows permission box may pop up. Click Yes to allow.
-  %PYCMD% -c "import launcher; p = int(launcher.load_settings().get('port', 8008)); launcher.allow_firewall_port(p); print(f'  [OK] Firewall updated for port {p}.')"
+  %PYCMD% -c "import launcher; p = int(launcher.load_settings().get('port', 8008)); ok = launcher.allow_firewall_port(p); print(f'  [OK] Firewall updated for port {p}.' if ok else '  [!] Firewall was not changed. You can retry from FauxNotes Settings.')"
 ) else (
   echo   [OK] Skipped firewall rule.
 )
