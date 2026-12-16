@@ -560,11 +560,13 @@ export class NoteModel {
 
   /** Data for the on-tablet safety copy used when the PC can't be reached. */
   toBackup() {
-    return { ...this.toPayload(), id: this.id, dirty: [...this.dirtyPages], savedAt: Date.now() };
+    return { ...this.toPayload(), id: this.id, dirty: [...this.dirtyPages], deletedIds: [...this.deletedIds], savedAt: Date.now() };
   }
 
   static fromBackup(b) {
     const m = new NoteModel(b);
+    // Keep erase tombstones, or a later merge brings erased strokes back.
+    for (const id of Array.isArray(b.deletedIds) ? b.deletedIds : []) m.deletedIds.add(id);
     m.changeCounter++;
     m._metaChange = m.changeCounter;
     for (let k = 0; k < m.pages.length; k++) {
@@ -584,6 +586,25 @@ function strokeKey(s) {
   const first = s.points[0] || [0, 0];
   const last = s.points[s.points.length - 1] || [0, 0];
   return `${s.color}|${s.size}|${s.alpha ?? 1}|${s.points.length}|${first[0]},${first[1]}|${last[0]},${last[1]}`;
+}
+
+/**
+ * Build a model from an offline vault record. An unsynced draft has every page
+ * marked unsaved, so mergeRemote with the PC's copy keeps both sides' strokes.
+ */
+export function modelFromDraft(rec) {
+  const meta = rec.meta || {};
+  const fields = {
+    id: rec.id,
+    title: meta.title === "Untitled note" ? "" : meta.title || "",
+    background: meta.background || "lined",
+    folder: meta.folder || "",
+    pinned: Boolean(meta.pinned),
+    revision: meta.revision || 0,
+    pages: rec.strokes?.pages || [{ strokes: [] }],
+  };
+  if (!(rec.dirty || rec.isLocalOnly)) return new NoteModel(fields);
+  return NoteModel.fromBackup({ ...fields, deletedIds: rec.deletedIds });
 }
 
 export function isUsableStroke(s) {

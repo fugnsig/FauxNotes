@@ -11,7 +11,8 @@ import { NoteModel } from "../../static/js/model.js";
 import { renderImages, scribble } from "./render.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const PY = process.env.PYTHON || "python3";
+// On Windows "python3" is usually the Microsoft Store stub, so use the py launcher.
+const PY = process.env.PYTHON || (process.platform === "win32" ? "py" : "python3");
 
 async function startServer(notesDir, port) {
   const proc = spawn(PY, [join(ROOT, "server.py"), "--port", String(port), "--notes-dir", notesDir, "--local-only"], { stdio: "ignore" });

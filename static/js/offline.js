@@ -357,6 +357,7 @@ export class OfflineVault {
       id: model.id,
       meta,
       strokes: { format: 1, pages: payload.pages },
+      deletedIds: [...(model.deletedIds || [])],
       dirty: Boolean(dirty || isLocalOnly),
       isLocalOnly,
       deleted: false,
@@ -386,6 +387,22 @@ export class OfflineVault {
     } else {
       await this._db.put({ ...cur, deleted: true, dirty: true, updatedAt: Date.now() });
     }
+  }
+
+  /** Move an offline-created draft to the id the PC gave it. It stays queued, so a
+   * failed upload retries the save instead of creating another note. */
+  async promoteLocal(localId, newId, revision) {
+    const cur = await this._db.get(localId);
+    if (!cur) return;
+    await this._db.put({
+      ...cur,
+      id: newId,
+      meta: { ...cur.meta, id: newId, revision },
+      isLocalOnly: false,
+      dirty: true,
+      updatedAt: Date.now(),
+    });
+    await this._db.delete(localId);
   }
 
   async getNote(id) {

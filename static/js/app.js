@@ -5,7 +5,7 @@ import {
   hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, prepare, roundPoint, normalisePressure,
   segmentCount, shouldRejectTouch, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt,
 } from "./ink.js";
-import { NoteModel } from "./model.js";
+import { NoteModel, modelFromDraft } from "./model.js";
 import { installInstructions, isLocalNoteId, isMobileOrTabletDevice, isStandaloneMode, shouldShowInstallPrompt, vault } from "./offline.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -491,6 +491,18 @@ function refreshCanvasRect() {
   return state.canvasRect;
 }
 
+/** A note as GET /api/notes/:id returns it, in the shape NoteModel and mergeRemote take. */
+function serverFields(data) {
+  return {
+    title: data.note.title === "Untitled note" ? "" : data.note.title,
+    background: data.note.background,
+    folder: data.note.folder || "",
+    pinned: Boolean(data.note.pinned),
+    revision: data.note.revision,
+    pages: data.strokes.pages,
+  };
+}
+
 async function openNote(id, seq = state.navSeq) {
   if (state.model?.id === id && !$("#editor").hidden) return;
   await leaveEditor();
@@ -511,44 +523,18 @@ async function openNote(id, seq = state.navSeq) {
       location.hash = "#/";
       return;
     }
-    if (cached) {
-      model = new NoteModel({
-        id,
-        title: cached.meta.title === "Untitled note" ? "" : cached.meta.title,
-        background: cached.meta.background,
-        folder: cached.meta.folder || "",
-        pinned: Boolean(cached.meta.pinned),
-        revision: 0,
-        pages: cached.strokes?.pages || [{ strokes: [] }],
-      });
-      model.metaDirty = true;
-      for (let k = 0; k < model.pageCount; k++) model.dirtyPages.add(k);
-    }
+    if (cached) model = modelFromDraft(cached);
   } else {
     try {
       const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`, undefined, { timeout: 8000 });
       if (seq !== state.navSeq) return;
       await vault.cacheNote(id, data.note, data.strokes);
-      model = new NoteModel({
-        id,
-        title: data.note.title === "Untitled note" ? "" : data.note.title,
-        background: data.note.background,
-        folder: data.note.folder || "",
-        pinned: Boolean(data.note.pinned),
-        revision: data.note.revision,
-        pages: data.strokes.pages,
-      });
       if (cached && cached.dirty && cached.strokes) {
-        model.mergeRemote({
-          title: cached.meta.title === "Untitled note" ? "" : cached.meta.title,
-          background: cached.meta.background,
-          folder: cached.meta.folder || "",
-          pinned: Boolean(cached.meta.pinned),
-          revision: model.revision,
-          pages: cached.strokes.pages,
-        });
-        model.metaDirty = true;
-        for (let k = 0; k < model.pageCount; k++) model.dirtyPages.add(k);
+        // Start from the unsynced draft and merge the PC's copy in, so neither side's strokes are lost.
+        model = modelFromDraft(cached);
+        model.mergeRemote(serverFields(data));
+      } else {
+        model = new NoteModel({ id, ...serverFields(data) });
       }
       if (data.note.recovered || data.strokes.recovered) toast("This note's files were damaged and have been repaired as far as possible.");
     } catch (err) {
@@ -565,19 +551,7 @@ async function openNote(id, seq = state.navSeq) {
         return;
       }
       if (cached && cached.strokes) {
-        model = new NoteModel({
-          id,
-          title: cached.meta.title === "Untitled note" ? "" : cached.meta.title,
-          background: cached.meta.background,
-          folder: cached.meta.folder || "",
-          pinned: Boolean(cached.meta.pinned),
-          revision: cached.meta.revision || 0,
-          pages: cached.strokes.pages,
-        });
-        if (cached.dirty) {
-          model.metaDirty = true;
-          for (let k = 0; k < model.pageCount; k++) model.dirtyPages.add(k);
-        }
+        model = modelFromDraft(cached);
         state.liveStatus = "offline";
         updateLiveUi();
         toast("Opened offline copy - edits will sync when back on your PC's Wi-Fi.");
@@ -2147,17 +2121,7 @@ async function syncOfflineQueue() {
       }
 
       const activeOpen = state.model && state.model.id === rec.id;
-      const model = activeOpen
-        ? state.model
-        : new NoteModel({
-            id: rec.id,
-            title: rec.meta?.title === "Untitled note" ? "" : (rec.meta?.title || ""),
-            background: rec.meta?.background || "lined",
-            folder: rec.meta?.folder || "",
-            pinned: Boolean(rec.meta?.pinned),
-            revision: rec.meta?.revision || 0,
-            pages: rec.strokes?.pages || [{ strokes: [] }],
-          });
+      const model = activeOpen ? state.model : modelFromDraft(rec);
 
       if (rec.isLocalOnly || isLocalNoteId(rec.id)) {
         const created = await api("POST", "/api/notes", {
@@ -2166,20 +2130,26 @@ async function syncOfflineQueue() {
           pinned: model.pinned,
         });
         const realId = created.id;
+        // Re-key the draft at once: if the upload below fails, the next sync retries it
+        // as an existing note instead of creating yet another one.
+        await vault.promoteLocal(rec.id, realId, created.revision);
+        clearBackup(rec.id);
+        model.revision = created.revision;
+        if (activeOpen && state.model === model) {
+          model.id = realId;
+          history.replaceState(null, "", `#/note/${encodeURIComponent(realId)}`);
+        }
+        const counter = model.changeCounter;
         const payload = model.toPayload();
-        payload.revision = created.revision;
         payload.images = {};
         for (let i = 0; i < payload.pages.length; i++) {
           payload.images[String(i)] = renderImages(payload.pages[i], payload.background);
           if (payload.pages.length > 1) await nextFrame();
         }
         const saved = await api("PUT", `/api/notes/${encodeURIComponent(realId)}`, payload, { timeout: 120000 });
-        await vault.markSynced(rec.id, { newId: realId, meta: saved, strokes: { format: 1, pages: payload.pages } });
-        clearBackup(rec.id);
+        await vault.markSynced(realId, { meta: saved, strokes: { format: 1, pages: payload.pages } });
         if (activeOpen && state.model === model) {
-          model.id = realId;
-          model.markSaved([...Array(payload.pages.length).keys()], model.changeCounter, saved.revision);
-          history.replaceState(null, "", `#/note/${encodeURIComponent(realId)}`);
+          model.markSaved([...Array(payload.pages.length).keys()], counter, saved.revision);
           setStatus("saved");
         }
         syncedCount++;
@@ -2199,18 +2169,13 @@ async function syncOfflineQueue() {
         continue;
       }
 
+      const oldId = rec.id;
+      let noteId = oldId;
       try {
-        const remote = await api("GET", `/api/notes/${encodeURIComponent(rec.id)}`, undefined, { timeout: 8000 });
+        const remote = await api("GET", `/api/notes/${encodeURIComponent(oldId)}`, undefined, { timeout: 8000 });
         model.metaDirty = true;
         for (let k = 0; k < model.pageCount; k++) model.dirtyPages.add(k);
-        model.mergeRemote({
-          title: remote.note.title === "Untitled note" ? "" : remote.note.title,
-          background: remote.note.background,
-          folder: remote.note.folder || "",
-          pinned: Boolean(remote.note.pinned),
-          revision: remote.note.revision,
-          pages: remote.strokes.pages,
-        });
+        model.mergeRemote(serverFields(remote));
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
           // Note was deleted on PC while offline: recreate it so offline writing is never lost!
@@ -2220,23 +2185,29 @@ async function syncOfflineQueue() {
             pinned: model.pinned,
           });
           model.revision = created.revision;
-          rec.id = created.id;
+          noteId = created.id;
         } else {
           throw err;
         }
       }
 
+      const counter = model.changeCounter;
       const payload = model.toPayload();
       payload.images = {};
       for (let i = 0; i < payload.pages.length; i++) {
         payload.images[String(i)] = renderImages(payload.pages[i], payload.background);
         if (payload.pages.length > 1) await nextFrame();
       }
-      const saved = await api("PUT", `/api/notes/${encodeURIComponent(rec.id)}`, payload, { timeout: 120000 });
-      await vault.markSynced(rec.id, { meta: saved, strokes: { format: 1, pages: payload.pages } });
-      clearBackup(rec.id);
+      const saved = await api("PUT", `/api/notes/${encodeURIComponent(noteId)}`, payload, { timeout: 120000 });
+      // Sync the old id away, or a note deleted on the PC is re-created on every sync.
+      await vault.markSynced(oldId, { newId: noteId, meta: saved, strokes: { format: 1, pages: payload.pages } });
+      clearBackup(oldId);
       if (activeOpen && state.model === model) {
-        model.markSaved([...Array(payload.pages.length).keys()], model.changeCounter, saved.revision);
+        if (noteId !== oldId) {
+          model.id = noteId;
+          history.replaceState(null, "", `#/note/${encodeURIComponent(noteId)}`);
+        }
+        model.markSaved([...Array(payload.pages.length).keys()], counter, saved.revision);
         redraw();
         updateUi();
         setStatus("saved");
@@ -2264,14 +2235,7 @@ async function autoMergeOnConflict(m) {
   try {
     const data = await api("GET", `/api/notes/${encodeURIComponent(m.id)}`);
     if (state.model !== m) return false;
-    m.mergeRemote({
-      title: data.note.title === "Untitled note" ? "" : data.note.title,
-      background: data.note.background,
-      folder: data.note.folder || "",
-      pinned: Boolean(data.note.pinned),
-      revision: data.note.revision,
-      pages: data.strokes.pages,
-    });
+    m.mergeRemote(serverFields(data));
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
@@ -2293,14 +2257,7 @@ async function syncCurrentNote(id) {
     const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`);
     if (state.model !== m || state.activePointer !== null || state.saving.has(m)) return;
     if (data.note.revision < m.revision) return;
-    const res = m.mergeRemote({
-      title: data.note.title === "Untitled note" ? "" : data.note.title,
-      background: data.note.background,
-      folder: data.note.folder || "",
-      pinned: Boolean(data.note.pinned),
-      revision: data.note.revision,
-      pages: data.strokes.pages,
-    });
+    const res = m.mergeRemote(serverFields(data));
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;

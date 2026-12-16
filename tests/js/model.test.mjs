@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NoteModel, MAX_PAGES, isUsableStroke } from "../../static/js/model.js";
+import { NoteModel, MAX_PAGES, isUsableStroke, modelFromDraft } from "../../static/js/model.js";
 import { MemoryVaultBackend, OfflineVault, detectMobileBrowser, installInstructions, isAndroidDevice, isLocalNoteId, isMobileOrTabletDevice, shouldShowInstallPrompt } from "../../static/js/offline.js";
 import { deglitchStrokeStart, detectShape, hexToHsv, hsvToHex, isPalmTouch, normalizeHex, pointInPolygon, shouldRejectTouch, smoothPoint, splitStrokeByCircle, strokeInLasso } from "../../static/js/ink.js";
 
@@ -756,4 +756,39 @@ test("colour wheel math: normalizeHex, hsvToHex, and hexToHsv round-trip + fuzz"
       assert.ok(Math.abs(a - b) <= 1, `${hex} -> ${back}`);
     }
   }
+});
+
+test("offline draft: erased strokes stay erased and PC strokes survive the merge", async () => {
+  const pcA = { ...S(10), id: "s-a" };
+  const pcB = { ...S(200), id: "s-b" };
+  const m = new NoteModel({ id: "2026-01-01-000000-abcd", revision: 3, pages: [{ strokes: [pcA] }] });
+  m.addStroke(0, { ...S(400), id: "s-local" });
+  m.deleteStrokes(0, [0]); // erase pcA offline
+
+  // Both ways a draft survives a reload: the localStorage backup and the IndexedDB vault.
+  const fromBackup = NoteModel.fromBackup(JSON.parse(JSON.stringify(m.toBackup())));
+  const v = new OfflineVault(new MemoryVaultBackend());
+  await v.saveLocalDraft(m, { dirty: true });
+  const fromVault = modelFromDraft(await v.getNote(m.id));
+
+  for (const draft of [fromBackup, fromVault]) {
+    // The PC still has pcA and gained pcB meanwhile.
+    draft.mergeRemote({ revision: 4, pages: [{ strokes: [pcA, pcB] }] });
+    const ids = draft.pages[0].strokes.map((s) => s.id).sort();
+    assert.deepEqual(ids, ["s-b", "s-local"]);
+    assert.ok(draft.hasUnsaved());
+    assert.equal(draft.revision, 4);
+  }
+});
+
+test("OfflineVault.promoteLocal re-keys an offline note and keeps it queued", async () => {
+  const v = new OfflineVault(new MemoryVaultBackend());
+  const { note } = await v.createOfflineNote({ title: "Train notes" });
+  await v.promoteLocal(note.id, "2026-01-01-000000-abcd", 0);
+  assert.equal(await v.getNote(note.id), null);
+  const rec = await v.getNote("2026-01-01-000000-abcd");
+  assert.equal(rec.isLocalOnly, false);
+  assert.equal(rec.dirty, true);
+  assert.equal(rec.meta.id, "2026-01-01-000000-abcd");
+  assert.equal(await v.getPendingCount(), 1);
 });
