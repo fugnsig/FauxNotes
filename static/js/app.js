@@ -1454,6 +1454,15 @@ async function renderImages(page, background) {
   return out;
 }
 
+/** Render the page pictures the PC stores for each page in `indices` into `payload.images`. */
+async function addPageImages(payload, indices) {
+  payload.images = {};
+  for (const i of indices) {
+    payload.images[String(i)] = await renderImages(payload.pages[i], payload.background);
+    if (indices.length > 1) await nextFrame();
+  }
+}
+
 async function saveNow({ immediate = false } = {}) {
   const m = state.model;
   if (!m || state.saving.has(m) || state.saveBlocked || !m.hasUnsaved()) return false;
@@ -1482,13 +1491,9 @@ async function saveNow({ immediate = false } = {}) {
   const allDirty = [...m.dirtyPages].filter((i) => i < m.pageCount).sort((a, b) => a - b);
   const dirty = allDirty.slice(0, MAX_IMAGES_PER_SAVE);
   const payload = m.toPayload();
-  payload.images = {};
   if (state.forceNext) payload.force = true;
   try {
-    for (const i of dirty) {
-      payload.images[String(i)] = await renderImages(payload.pages[i], payload.background);
-      if (dirty.length > 1) await nextFrame();
-    }
+    await addPageImages(payload, dirty);
     const meta = await api("PUT", `/api/notes/${encodeURIComponent(m.id)}`, payload, { timeout: 120000 });
     const batchComplete = dirty.length === allDirty.length;
     m.markSaved(dirty, batchComplete ? counter : -1, meta.revision);
@@ -1968,6 +1973,13 @@ async function saveSettingsForm(e) {
     errBox.hidden = false;
     return;
   }
+  // Browser storage is per address, so a new port would strand notes still queued here.
+  const curPort = Number(location.port) || 80;
+  if (port !== curPort && state.pendingSync > 0) {
+    errBox.textContent = "Let your queued notes sync to the PC first, then change the port.";
+    errBox.hidden = false;
+    return;
+  }
   const body = { port, mdns_name: mdnsName };
   const pinVal = $("#settings-pin").value.trim();
   if (pinVal) {
@@ -2141,11 +2153,7 @@ async function syncOfflineQueue() {
         }
         const counter = model.changeCounter;
         const payload = model.toPayload();
-        payload.images = {};
-        for (let i = 0; i < payload.pages.length; i++) {
-          payload.images[String(i)] = renderImages(payload.pages[i], payload.background);
-          if (payload.pages.length > 1) await nextFrame();
-        }
+        await addPageImages(payload, [...payload.pages.keys()]);
         const saved = await api("PUT", `/api/notes/${encodeURIComponent(realId)}`, payload, { timeout: 120000 });
         await vault.markSynced(realId, { meta: saved, strokes: { format: 1, pages: payload.pages } });
         if (activeOpen && state.model === model) {
@@ -2176,6 +2184,7 @@ async function syncOfflineQueue() {
         model.metaDirty = true;
         for (let k = 0; k < model.pageCount; k++) model.dirtyPages.add(k);
         model.mergeRemote(serverFields(remote));
+        if (activeOpen) clearSelection(); // merged strokes are reordered, so a selection would point at others
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
           // Note was deleted on PC while offline: recreate it so offline writing is never lost!
@@ -2193,11 +2202,7 @@ async function syncOfflineQueue() {
 
       const counter = model.changeCounter;
       const payload = model.toPayload();
-      payload.images = {};
-      for (let i = 0; i < payload.pages.length; i++) {
-        payload.images[String(i)] = renderImages(payload.pages[i], payload.background);
-        if (payload.pages.length > 1) await nextFrame();
-      }
+      await addPageImages(payload, [...payload.pages.keys()]);
       const saved = await api("PUT", `/api/notes/${encodeURIComponent(noteId)}`, payload, { timeout: 120000 });
       // Sync the old id away, or a note deleted on the PC is re-created on every sync.
       await vault.markSynced(oldId, { newId: noteId, meta: saved, strokes: { format: 1, pages: payload.pages } });
@@ -2223,6 +2228,9 @@ async function syncOfflineQueue() {
       openLockDialog();
     } else if (err instanceof NetworkError) {
       state.liveStatus = "offline";
+    } else {
+      // Anything else would leave notes queued forever without a word, so say so.
+      toast(`Couldn't sync offline notes: ${err.message}. They stay saved on this device.`, { error: true, ms: 6000 });
     }
   } finally {
     state.syncingOffline = false;
@@ -2236,6 +2244,7 @@ async function autoMergeOnConflict(m) {
     const data = await api("GET", `/api/notes/${encodeURIComponent(m.id)}`);
     if (state.model !== m) return false;
     m.mergeRemote(serverFields(data));
+    clearSelection(); // the merge reorders strokes, so selected indices would point at others
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
@@ -2258,6 +2267,7 @@ async function syncCurrentNote(id) {
     if (state.model !== m || state.activePointer !== null || state.saving.has(m)) return;
     if (data.note.revision < m.revision) return;
     const res = m.mergeRemote(serverFields(data));
+    clearSelection(); // the merge reorders strokes, so selected indices would point at others
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
@@ -2716,6 +2726,7 @@ function wire() {
     const id = state.model?.id;
     if (!id) return;
     clearBackup(id);
+    await vault.markSynced(id, { deleted: true }); // drop the offline draft too, or openNote merges it back
     state.model = null;
     $("#conflict").hidden = true;
     await openNote(id);
