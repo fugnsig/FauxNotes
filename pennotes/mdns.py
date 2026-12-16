@@ -120,11 +120,24 @@ def parse_queries(packet: bytes) -> list[tuple[str, int, int, bool]]:
     return out
 
 
-def build_a_response(name: str, ip: str, ttl: int = DEFAULT_TTL, txid: int = 0) -> bytes:
-    """Build an authoritative DNS response with a single A record."""
-    header = struct.pack(">HHHHHH", txid, 0x8400, 0, 1, 0, 0)
+LEGACY_TTL = 10
+
+
+def build_a_response(name: str, ip: str, ttl: int = DEFAULT_TTL, txid: int = 0, legacy: bool = False) -> bytes:
+    """Build an authoritative DNS response with a single A record.
+
+    ``legacy`` is for one-shot queries from a port other than 5353 (RFC 6762 6.7):
+    the question is echoed, the TTL is capped at 10 s and the cache-flush bit is cleared.
+    """
+    qname = encode_dns_name(name)
     rdata = socket.inet_aton(ip)
-    rr = encode_dns_name(name) + struct.pack(">HHIH", TYPE_A, CLASS_FLUSH, ttl, len(rdata)) + rdata
+    if legacy:
+        header = struct.pack(">HHHHHH", txid, 0x8400, 1, 1, 0, 0)
+        question = qname + struct.pack(">HH", TYPE_A, CLASS_IN)
+        rr = qname + struct.pack(">HHIH", TYPE_A, CLASS_IN, min(ttl, LEGACY_TTL), len(rdata)) + rdata
+        return header + question + rr
+    header = struct.pack(">HHHHHH", txid, 0x8400, 0, 1, 0, 0)
+    rr = qname + struct.pack(">HHIH", TYPE_A, CLASS_FLUSH, ttl, len(rdata)) + rdata
     return header + rr
 
 
@@ -263,8 +276,9 @@ class MdnsResponder:
             ip = pick_address(self._get_addresses(), peer_ip=peer[0])
             if not ip:
                 continue
-            txid = struct.unpack(">H", data[:2])[0] if peer[1] != MDNS_PORT else 0
-            resp = build_a_response(self.name, ip, ttl=self._ttl, txid=txid)
-            dest = peer if (want_unicast or peer[1] != MDNS_PORT) else (MDNS_ADDR, MDNS_PORT)
+            legacy = peer[1] != MDNS_PORT
+            txid = struct.unpack(">H", data[:2])[0] if legacy else 0
+            resp = build_a_response(self.name, ip, ttl=self._ttl, txid=txid, legacy=legacy)
+            dest = peer if (want_unicast or legacy) else (MDNS_ADDR, MDNS_PORT)
             with contextlib.suppress(OSError):
                 sock.sendto(resp, dest)

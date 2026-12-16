@@ -60,3 +60,16 @@ def test_host_allowed_accepts_extra_mdns_name() -> None:
     assert host_allowed("notes.local:8765", {"localhost", "notes.local"})
     assert host_allowed("notes.local", {"localhost", "notes.local"})
     assert not host_allowed("other.local:8765", {"localhost", "notes.local"})
+
+
+def test_legacy_unicast_response_echoes_question() -> None:
+    resp = build_a_response("notes.local", "192.168.1.103", ttl=120, txid=0x1234, legacy=True)
+    txid, _flags, qd, an, _ns, _ar = struct.unpack(">HHHHHH", resp[:12])
+    assert (txid, qd, an) == (0x1234, 1, 1)
+    q = b"\x05notes\x05local\x00"
+    assert resp[12 : 12 + len(q)] == q
+    qtype, qclass = struct.unpack(">HH", resp[12 + len(q) : 16 + len(q)])
+    assert (qtype, qclass) == (1, 1)
+    rtype, rclass, ttl, rdlen = struct.unpack(">HHIH", resp[16 + 2 * len(q) : 26 + 2 * len(q)])
+    assert (rtype, rclass, ttl, rdlen) == (1, 1, 10, 4)  # no cache-flush bit, TTL capped
+    assert resp[-4:] == bytes([192, 168, 1, 103])
