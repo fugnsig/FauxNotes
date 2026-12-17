@@ -15,6 +15,11 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# Keep tests (and the servers they start) away from the real settings, certificates and logs.
+import tempfile  # noqa: E402
+
+os.environ["FAUXNOTES_HOME"] = tempfile.mkdtemp(prefix="fauxnotes-test-")
+
 from pennotes.store import NoteStore  # noqa: E402
 from pennotes.web import PenNotesServer  # noqa: E402
 

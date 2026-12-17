@@ -14,8 +14,12 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 // On Windows "python3" is usually the Microsoft Store stub, so use the py launcher.
 const PY = process.env.PYTHON || (process.platform === "win32" ? "py" : "python3");
 
+// A throwaway home, so the server never reads or writes the real settings, certificates or logs.
+const HOME = mkdtempSync(join(tmpdir(), "fauxnotes-e2e-home-"));
+const ENV = { ...process.env, FAUXNOTES_HOME: HOME };
+
 async function startServer(notesDir, port) {
-  const proc = spawn(PY, [join(ROOT, "server.py"), "--port", String(port), "--notes-dir", notesDir, "--local-only"], { stdio: "ignore" });
+  const proc = spawn(PY, [join(ROOT, "server.py"), "--port", String(port), "--notes-dir", notesDir, "--local-only", "--no-tray"], { stdio: "ignore", env: ENV });
   for (let i = 0; i < 100; i++) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/api/health`);
@@ -43,7 +47,7 @@ async function save(base, model) {
 
 function mcp(notesDir, messages) {
   const input = messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-  const out = spawnSync(PY, [join(ROOT, "mcp_server.py"), "--notes-dir", notesDir], { input, encoding: "utf8" });
+  const out = spawnSync(PY, [join(ROOT, "mcp_server.py"), "--notes-dir", notesDir], { input, encoding: "utf8", env: ENV });
   assert.equal(out.status, 0, out.stderr);
   return out.stdout.trim().split("\n").map((l) => JSON.parse(l));
 }

@@ -161,6 +161,8 @@ static/                   browser app (vanilla ES modules)
 tests/                    pytest; tests/js for Node
 ```
 
+Tests run with `FAUXNOTES_HOME` set to a temporary folder, so they never touch your settings, certificates or logs.
+
 Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch, delete), `/api/notes/{id}/note.pdf`, `/api/events` (live sync), `/api/locked` (note PIN), `/api/connect`, `/api/connect/ca.crt`, `/api/settings`.
 
 </details>

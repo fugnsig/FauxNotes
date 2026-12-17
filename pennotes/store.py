@@ -47,7 +47,9 @@ TRASH_CHECK_S = 24 * 3600  # while running, look for expired trash once a day
 TRASH_CLOCK_FILE = ".trash-clock.json"  # when the trash was last checked, by the PC clock
 MAX_TRANSCRIPTION_CHARS = 1_000_000
 
-APP_DIR = Path(__file__).resolve().parent.parent
+# Where settings, certificates, logs and the default notes folder live. Tests point
+# FAUXNOTES_HOME at a temporary folder so they never touch the real ones.
+APP_DIR = Path(os.environ.get("FAUXNOTES_HOME") or Path(__file__).resolve().parent.parent)
 
 
 class StoreError(Exception):

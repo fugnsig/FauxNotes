@@ -87,7 +87,16 @@ def test_kill_web_server_mid_request(tmp_path: Path) -> None:
     for round_ in range(12):
         port = 18765 + round_
         proc = subprocess.Popen(
-            [sys.executable, str(ROOT / "server.py"), "--port", str(port), "--notes-dir", str(notes), "--local-only"],
+            [
+                sys.executable,
+                str(ROOT / "server.py"),
+                "--port",
+                str(port),
+                "--notes-dir",
+                str(notes),
+                "--local-only",
+                "--no-tray",
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
