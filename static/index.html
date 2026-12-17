@@ -154,6 +154,7 @@
       <div class="tool-group">
         <button id="undo" class="tool-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo"><svg class="icon"><use href="#i-undo"/></svg></button>
         <button id="redo" class="tool-btn" type="button" title="Redo (Ctrl+Y)" aria-label="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
+        <button id="clear-page" class="tool-btn" type="button" title="Clear this page" aria-label="Clear this page"><svg class="icon"><use href="#i-clear"/></svg></button>
       </div>
       <div class="divider"></div>
       <div class="tool-group">
@@ -336,6 +337,13 @@
       </div>
       <div class="settings-section">
         <div class="settings-section-head">
+          <span>Pen pressure</span>
+          <button id="settings-calibrate" class="btn btn-small" type="button">Calibrate</button>
+        </div>
+        <div id="settings-calibration-info" class="settings-hint"></div>
+      </div>
+      <div class="settings-section">
+        <div class="settings-section-head">
           <span>Locked notes</span>
           <button id="settings-reset-note-pin" class="btn btn-small" type="button">Reset PIN</button>
         </div>
@@ -457,6 +465,20 @@
       <p id="lock-error" class="settings-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button id="lock-submit" class="btn btn-primary" type="submit">Unlock</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="calibrate-dialog" class="dialog calibrate-dialog" aria-labelledby="calibrate-title">
+    <form method="dialog">
+      <h2 id="calibrate-title">Calibrate pen pressure</h2>
+      <p id="calibrate-step"></p>
+      <canvas id="calibrate-pad" class="calibrate-pad" width="1000" height="460" aria-label="Writing pad"></canvas>
+      <p id="calibrate-error" class="settings-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="calibrate-reset" class="btn" type="button">Reset</button>
+        <button value="cancel" class="btn" type="submit">Cancel</button>
+        <button id="calibrate-next" class="btn btn-primary" type="button" disabled>Next</button>
       </div>
     </form>
   </dialog>

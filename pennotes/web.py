@@ -624,6 +624,15 @@ class Handler(BaseHTTPRequestHandler):
             self.headers.get("Content-Length") is not None or self.headers.get("Transfer-Encoding") is not None
         ):
             self.close_connection = True
+            # Closing with unread data makes Windows reset the connection, and the client can lose
+            # this reply. Read a small body first; a large one isn't worth reading.
+            try:
+                length = int(self.headers.get("Content-Length") or "x")
+            except ValueError:
+                length = -1
+            if 0 <= length <= 1_000_000:
+                with contextlib.suppress(OSError):
+                    self.rfile.read(length)
         self._json(err.status, {"error": err.message, **err.extra})
 
     def _read_body(self, limit: int) -> bytes:

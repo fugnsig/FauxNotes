@@ -3,7 +3,7 @@ import { api, ApiError, CLIENT_ID, DEVICE_ID, NetworkError, onApiFailure, sendLi
 import {
   cleanStroke, deglitchStrokeStart, drawPage, drawOcrPage, drawSegment, drawStroke,
   hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, pageSize, pinchFrame, prepare, stepZoom, touchPolicy, roundPoint, normalisePressure,
-  segmentCount, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt,
+  segmentCount, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt, pressureCalibration,
 } from "./ink.js";
 import { NoteModel, cleanFolderPath, folderView, modelFromDraft } from "./model.js";
 import { installInstructions, isLocalNoteId, isMobileOrTabletDevice, isStandaloneMode, shouldShowInstallPrompt, vault } from "./offline.js";
@@ -89,6 +89,7 @@ const state = {
   offlinePollTimer: null,
   followRemote: prefs.followRemote,
   installPrompt: prefs.installPrompt,
+  penCalibration: prefs.penCalibration, // this device's light and firm stylus pressure, or null
   installDismissed: false,
   deferredInstall: null,
   remoteLive: new Map(),
@@ -125,6 +126,7 @@ function loadPrefs() {
     followRemote: true,
     eraserMode: "precision",
     installPrompt: true,
+    penCalibration: null,
   };
   try {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
@@ -145,10 +147,16 @@ function loadPrefs() {
       followRemote: typeof p.followRemote === "boolean" ? p.followRemote : d.followRemote,
       eraserMode: p.eraserMode === "stroke" || p.eraserMode === "precision" ? p.eraserMode : d.eraserMode,
       installPrompt: typeof p.installPrompt === "boolean" ? p.installPrompt : d.installPrompt,
+      penCalibration: validCalibration(p.penCalibration),
     };
   } catch {
     return d;
   }
+}
+
+function validCalibration(c) {
+  const ok = c && Number.isFinite(c.lo) && Number.isFinite(c.hi) && c.lo >= 0 && c.hi <= 1 && c.hi - c.lo >= 0.1;
+  return ok ? { lo: c.lo, hi: c.hi } : null;
 }
 
 function savePrefs() {
@@ -164,6 +172,7 @@ function savePrefs() {
       followRemote: state.followRemote,
       eraserMode: state.eraserMode,
       installPrompt: state.installPrompt,
+      penCalibration: state.penCalibration,
     }));
   } catch { /* storage full or disabled: preferences are optional */ }
 }
@@ -946,6 +955,8 @@ function rectForPoints(pts, strokeSize) {
 function renderFrame() {
   if (!state.model) return;
   const page = state.model.pages[state.page];
+  // Light ink is mixed towards the paper, on the live layer as on the finished page.
+  ctx.inkPaper = committedCtx.inkPaper = normalizeHex(state.model.paper) || "#ffffff";
   const sel = state.selection && state.selection.page === state.page ? state.selection : null;
   const draggingSel = Boolean(sel && sel.drag && (sel.drag.dx || sel.drag.dy));
 
@@ -1104,6 +1115,7 @@ function updateUndoRedo() {
   if (!m) return;
   $("#undo").disabled = !m.canUndo(state.page);
   $("#redo").disabled = !m.canRedo(state.page);
+  $("#clear-page").disabled = !m.pages[state.page].strokes.length;
 }
 
 function updateUi() {
@@ -1115,6 +1127,7 @@ function updateUi() {
   $("#next-page").disabled = state.page >= m.pageCount - 1;
   $("#undo").disabled = !m.canUndo(state.page);
   $("#redo").disabled = !m.canRedo(state.page);
+  $("#clear-page").disabled = !m.pages[state.page].strokes.length;
   const presets = zoomPresets();
   $("#zoom-out").disabled = stepZoom(state.zoom, -1, presets) === state.zoom;
   $("#zoom-in").disabled = stepZoom(state.zoom, 1, presets) === state.zoom;
@@ -1381,7 +1394,7 @@ function onPointerDown(e) {
     state.shapeSnapped = false;
     state.shapeLastPt = [x, y];
     clearTimeout(state.shapeTimer);
-    const p = state.activeTool === "highlighter" ? 0.5 : normalisePressure(e.pointerType, e.pressure, null);
+    const p = state.activeTool === "highlighter" ? 0.5 : normalisePressure(e.pointerType, e.pressure, null, state.penCalibration);
     state.lastPressure = p;
     state.drawnSegs = 0;
     state.predictedRect = null;
@@ -1559,7 +1572,7 @@ function addPoint(ev) {
   const [rx, ry] = toPage(ev);
   if (!Number.isFinite(rx) || !Number.isFinite(ry)) return;
   const last = s.points[s.points.length - 1];
-  const p = s.alpha && s.alpha < 1 ? 0.5 : normalisePressure(ev.pointerType, ev.pressure, state.lastPressure);
+  const p = s.alpha && s.alpha < 1 ? 0.5 : normalisePressure(ev.pointerType, ev.pressure, state.lastPressure, state.penCalibration);
   // Active pens track raw 1:1 hardware coordinates (zero smoothing lag); touch/mouse uses adaptive smoothing.
   const [x, y] = ev.pointerType === "pen" ? [rx, ry] : smoothPoint(last, [rx, ry, p]);
   if (Math.hypot(x - last[0], y - last[1]) < MIN_POINT_GAP) return;
@@ -2489,7 +2502,218 @@ function updateTrashUi(trash) {
   }
 }
 
+function updateCalibrationInfo() {
+  const c = state.penCalibration;
+  $("#settings-calibration-info").textContent = c
+    ? `Calibrated for this device (light ${c.lo.toFixed(2)}, firm ${c.hi.toFixed(2)}).`
+    : "Teach FauxNotes how lightly and firmly your stylus presses, so the ink uses its full range. Each device keeps its own.";
+}
+
+/** Two short writing passes, light then firm, give this device's pressure range. */
+function openCalibration() {
+  const dlg = $("#calibrate-dialog");
+  const pad = $("#calibrate-pad");
+  const pctx = pad.getContext("2d");
+  const samples = [[], []];
+  let step = 0;
+  // Ink on the pad follows the same rules as a note page: your pen colour and size at the
+  // editor's zoom, raw pen positions, the same pressure, glitch filtering, a live tip with
+  // predicted points, and only the newest piece drawn each move.
+  const committed = document.createElement("canvas"); // finished ink, to restore under the live tip
+  const cctx = committed.getContext("2d");
+  let k = 1; // pad pixels per page unit
+  let live = null; // { id, stroke, drawn, start, hadPressure, last, predicted, rect } for the pen that is writing
+  let penSeen = false;
+  const next = $("#calibrate-next");
+  const fail = (msg) => {
+    $("#calibrate-error").textContent = msg;
+    $("#calibrate-error").hidden = false;
+  };
+  const paint = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const r = pad.getBoundingClientRect();
+    if (r.width > 0) {
+      pad.width = committed.width = Math.round(r.width * dpr);
+      pad.height = committed.height = Math.round(r.height * dpr);
+    }
+    k = state.scale > 0 ? state.scale : dpr;
+    for (const c of [pctx, cctx]) {
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.fillStyle = "#ffffff";
+      c.fillRect(0, 0, pad.width, pad.height);
+      c.setTransform(k, 0, 0, k, 0, 0);
+      prepare(c, "#ffffff");
+    }
+  };
+  const show = () => {
+    $("#calibrate-step").textContent = step === 0
+      ? "1 of 2: write a few words here, as lightly as you normally write."
+      : "2 of 2: now write again, pressing firmly.";
+    next.textContent = step === 0 ? "Next" : "Save";
+    next.disabled = true;
+    $("#calibrate-error").hidden = true;
+    live = null;
+    paint();
+  };
+  const toPad = (e) => {
+    const r = pad.getBoundingClientRect();
+    return [((e.clientX - r.left) * pad.width) / r.width / k, ((e.clientY - r.top) * pad.height) / r.height / k];
+  };
+  const restoreTip = () => {
+    const r = live.rect;
+    live.rect = null;
+    if (!r) return;
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.drawImage(committed, r.sx, r.sy, r.sw, r.sh, r.sx, r.sy, r.sw, r.sh);
+    pctx.setTransform(k, 0, 0, k, 0, 0);
+  };
+  const tipRect = (pts, size) => {
+    const xs = pts.map((q) => q[0]);
+    const ys = pts.map((q) => q[1]);
+    const m = Math.ceil((size * 1.4 + 4) * k);
+    const sx = Math.max(0, Math.floor(Math.min(...xs) * k) - m);
+    const sy = Math.max(0, Math.floor(Math.min(...ys) * k) - m);
+    const ex = Math.min(pad.width, Math.ceil(Math.max(...xs) * k) + m);
+    const ey = Math.min(pad.height, Math.ceil(Math.max(...ys) * k) + m);
+    return ex > sx && ey > sy ? { sx, sy, sw: ex - sx, sh: ey - sy } : null;
+  };
+  const render = () => {
+    restoreTip();
+    const st = live.stroke;
+    const n = st.points.length;
+    for (; live.drawn < n - 1; live.drawn++) {
+      drawSegment(cctx, st, live.drawn, false);
+      drawSegment(pctx, st, live.drawn, false);
+    }
+    const active = live.predicted.length ? { ...st, points: st.points.concat(live.predicted) } : st;
+    const total = active.points.length;
+    for (let i = n === 1 ? 0 : n - 1; i < total; i++) drawSegment(pctx, active, i, i === total - 1);
+    live.rect = tipRect(active.points.slice(Math.max(0, n - 2)), st.size);
+  };
+  const ingest = (e) => {
+    const st = live.stroke;
+    const events = typeof e.getCoalescedEvents === "function" && e.getCoalescedEvents().length ? e.getCoalescedEvents() : [e];
+    for (const ev of events) {
+      if (live.start && Number.isFinite(ev.timeStamp) && ev.timeStamp < live.start) continue;
+      if (live.hadPressure && (!Number.isFinite(ev.pressure) || ev.pressure <= 0)) continue;
+      const [x, y] = toPad(ev);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const lastPt = st.points[st.points.length - 1];
+      if (Math.hypot(x - lastPt[0], y - lastPt[1]) < MIN_POINT_GAP) continue;
+      if (ev.pressure > 0) samples[step].push(ev.pressure);
+      live.last = normalisePressure("pen", ev.pressure, live.last, state.penCalibration);
+      st.points.push(roundPoint(x, y, live.last));
+      if (st.points.length <= 4 && deglitchStrokeStart(st.points)) {
+        // The stroke's start changed: put back the ink from before it and draw it again.
+        cctx.setTransform(1, 0, 0, 1, 0, 0);
+        cctx.drawImage(live.base, 0, 0);
+        cctx.setTransform(k, 0, 0, k, 0, 0);
+        pctx.setTransform(1, 0, 0, 1, 0, 0);
+        pctx.drawImage(live.base, 0, 0);
+        pctx.setTransform(k, 0, 0, k, 0, 0);
+        live.drawn = 0;
+        live.rect = null;
+      }
+    }
+    live.predicted = [];
+    const pred = typeof e.getPredictedEvents === "function" ? e.getPredictedEvents() : [];
+    const lastPt = st.points[st.points.length - 1];
+    for (const pe of (pred || []).slice(0, 2)) {
+      const [px, py] = toPad(pe);
+      if (Number.isFinite(px) && Number.isFinite(py) && Math.hypot(px - lastPt[0], py - lastPt[1]) <= 60) {
+        live.predicted.push(roundPoint(px, py, lastPt[2]));
+      }
+    }
+    render();
+    next.disabled = samples[step].length < 40;
+  };
+  pad.onpointerdown = (e) => {
+    e.preventDefault();
+    if (e.pointerType !== "pen") {
+      // Palms and fingers are ignored, as on a note; only hint when no pen has been used yet.
+      if (!penSeen && !live) fail("Use your stylus for this: fingers have no pressure.");
+      return;
+    }
+    if (live) return;
+    penSeen = true;
+    $("#calibrate-error").hidden = true;
+    try {
+      pad.setPointerCapture(e.pointerId);
+    } catch {
+      // the pen already lifted; keep the stroke anyway
+    }
+    const [x, y] = toPad(e);
+    if (e.pressure > 0) samples[step].push(e.pressure);
+    const pr = normalisePressure("pen", e.pressure, null, state.penCalibration);
+    const base = document.createElement("canvas"); // ink before this stroke, for a start glitch fix
+    base.width = committed.width;
+    base.height = committed.height;
+    base.getContext("2d").drawImage(committed, 0, 0);
+    live = {
+      id: e.pointerId,
+      stroke: { color: state.color, size: state.size, points: [roundPoint(x, y, pr)] },
+      drawn: 0,
+      start: Number.isFinite(e.timeStamp) ? e.timeStamp : 0,
+      hadPressure: Number.isFinite(e.pressure) && e.pressure > 0,
+      last: pr,
+      predicted: [],
+      rect: null,
+      base,
+    };
+    render();
+  };
+  let rawUpdates = false; // once the faster raw events arrive, ordinary moves repeat them
+  pad.onpointerrawupdate = (e) => {
+    rawUpdates = true;
+    if (live && e.pointerId === live.id) ingest(e);
+  };
+  pad.onpointermove = (e) => {
+    if (!rawUpdates && live && e.pointerId === live.id) ingest(e);
+  };
+  pad.onpointerup = pad.onpointercancel = (e) => {
+    if (!live || e.pointerId !== live.id) return;
+    restoreTip();
+    const st = live.stroke;
+    const n = st.points.length;
+    for (; live.drawn < n - 1; live.drawn++) drawSegment(pctx, st, live.drawn, false);
+    drawSegment(pctx, st, n === 1 ? 0 : n - 1, true);
+    live = null;
+    cctx.setTransform(1, 0, 0, 1, 0, 0);
+    cctx.drawImage(pad, 0, 0);
+    cctx.setTransform(k, 0, 0, k, 0, 0);
+  };
+  next.onclick = () => {
+    if (step === 0) {
+      step = 1;
+      show();
+      return;
+    }
+    const cal = pressureCalibration(samples[0], samples[1]);
+    if (!cal) {
+      samples[1] = [];
+      show();
+      fail("The firm writing wasn't clearly firmer than the light writing. Try again, pressing harder.");
+      return;
+    }
+    state.penCalibration = cal;
+    savePrefs();
+    updateCalibrationInfo();
+    closeDialog(dlg);
+    toast("Pen calibrated.");
+  };
+  $("#calibrate-reset").onclick = () => {
+    state.penCalibration = null;
+    savePrefs();
+    updateCalibrationInfo();
+    closeDialog(dlg);
+    toast("Pen calibration reset.");
+  };
+  openDialog(dlg);
+  show(); // after opening, so the pad's on-screen size is known
+}
+
 async function openSettingsDialog() {
+  updateCalibrationInfo();
   const dlg = $("#settings-dialog");
   const errBox = $("#settings-error");
   errBox.hidden = true;
@@ -3057,6 +3281,7 @@ function wire() {
       toast(text);
     }
   });
+  $("#settings-calibrate").addEventListener("click", openCalibration);
   $("#settings-reset-note-pin").addEventListener("click", async () => {
     if (!(await confirmDialog("Reset the PIN for locked notes?", "Locked notes stay locked. The next one you open asks you to choose a new PIN.", "Reset PIN"))) return;
     try {
@@ -3315,6 +3540,7 @@ function wire() {
   });
   $("#undo").addEventListener("click", act((m) => { clearSelection(); if (m.undo(state.page)) scheduleSave(); }));
   $("#redo").addEventListener("click", act((m) => { clearSelection(); if (m.redo(state.page)) scheduleSave(); }));
+  $("#clear-page").addEventListener("click", () => { clearSelection(); menuAction("clear-page"); });
   $("#prev-page").addEventListener("click", () => goToPage(state.page - 1));
   $("#next-page").addEventListener("click", () => goToPage(state.page + 1));
   $("#add-page").addEventListener("click", () => {

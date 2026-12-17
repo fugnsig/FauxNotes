@@ -27,6 +27,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 ## Features
 
 - **Low-latency pen** with pressure, highlighter, colour wheel, eraser, lasso, shape snapping and pinch zoom
+- **Ballpoint ink**: presses darker, not blobby, and lightens on quick strokes. Settings → Pen pressure → **Calibrate** teaches it your stylus's light and firm touch
 - **Live sync** between tablet and PC as you draw, with automatic merging
 - **Works offline**: write away from home, it syncs when you're back
 - **Share** a note as a PDF to email, WhatsApp, Messages, Drive and more

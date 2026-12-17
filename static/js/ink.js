@@ -9,54 +9,192 @@ const RULE_COLOR = "#d5dde8";
 const MARGIN_COLOR = "#f1c6c6";
 const LINE_GAP = 62;
 
-/** Width of a stroke at a given pressure (0..1). */
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+/** Width of a ballpoint line at a given pressure (0..1): a ballpoint barely widens when pressed. */
 export function widthAt(size, pressure) {
-  const p = Number.isFinite(pressure) ? Math.min(Math.max(pressure, 0), 1) : 0.5;
-  return size * (0.35 + 0.95 * p);
+  const p = Number.isFinite(pressure) ? clamp(pressure, 0, 1) : 0.5;
+  return size * (0.78 + 0.34 * p);
+}
+
+/**
+ * How much ink a ballpoint lays down (0..1). Pressing harder makes the line darker
+ * rather than much wider, and a fast stroke leaves less ink, so it comes out lighter.
+ * `speed` is the distance in page units between neighbouring pen samples.
+ */
+export function inkAmount(pressure, speed = 0) {
+  const p = Number.isFinite(pressure) ? clamp(pressure, 0, 1) : 0.5;
+  const fade = 0.14 * clamp(((Number.isFinite(speed) ? speed : 0) - 3) / 12, 0, 1);
+  return clamp(0.66 + 0.38 * Math.sqrt(p) - fade, 0.45, 1);
+}
+
+const rgbCache = new Map();
+function rgbOf(hex) {
+  let v = rgbCache.get(hex);
+  if (!v) {
+    const h = /^#[0-9a-f]{6}$/i.test(hex) ? hex : "#000000";
+    v = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    if (rgbCache.size > 256) rgbCache.clear();
+    rgbCache.set(hex, v);
+  }
+  return v;
+}
+
+/** Ink colour thinned towards the paper: less ink lets more paper show through. */
+export function inkColor(color, paper, amount) {
+  const q = Math.round(clamp(amount, 0, 1) * 64) / 64; // steps under 2%: too small to see
+  if (q >= 1) return color;
+  const key = `${color}${paper}${q}`;
+  let out = rgbCache.get(key);
+  if (!out) {
+    const c = rgbOf(color);
+    const b = rgbOf(paper);
+    const mix = (i) => Math.round(c[i] * q + b[i] * (1 - q)).toString(16).padStart(2, "0");
+    out = `#${mix(0)}${mix(1)}${mix(2)}`;
+    if (rgbCache.size > 256) rgbCache.clear();
+    rgbCache.set(key, out);
+  }
+  return out;
 }
 
 const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+
+/** Add a tapered capsule (two circles joined by their outer tangents) to the current path. */
+function capsule(ctx, x0, y0, r0, x1, y1, r1) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const d = Math.hypot(dx, dy);
+  if (d <= Math.abs(r1 - r0) || d < 1e-6) {
+    const [x, y, r] = r0 >= r1 ? [x0, y0, r0] : [x1, y1, r1];
+    ctx.moveTo(x + r, y);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    return;
+  }
+  const th = Math.atan2(dy, dx);
+  const ph = Math.acos(clamp((r0 - r1) / d, -1, 1));
+  ctx.moveTo(x0 + r0 * Math.cos(th + ph), y0 + r0 * Math.sin(th + ph));
+  ctx.arc(x0, y0, r0, th + ph, th - ph + Math.PI * 2);
+  ctx.arc(x1, y1, r1, th - ph, th + ph);
+  ctx.closePath();
+}
+
+const STEP = 3; // page units between width samples along a curve: small enough that no steps show
+const MAX_STEPS = 24;
+
+/** Point, unit normal and radius at t along the quadratic a -> c -> b. */
+function sampleAt(a, c, b, t, size) {
+  const u = 1 - t;
+  const x = u * u * a[0] + 2 * u * t * c[0] + t * t * b[0];
+  const y = u * u * a[1] + 2 * u * t * c[1] + t * t * b[1];
+  let tx = 2 * u * (c[0] - a[0]) + 2 * t * (b[0] - c[0]);
+  let ty = 2 * u * (c[1] - a[1]) + 2 * t * (b[1] - c[1]);
+  const tl = Math.hypot(tx, ty) || 1;
+  tx /= tl;
+  ty /= tl;
+  return [x, y, -ty, tx, widthAt(size, u * u * a[2] + 2 * u * t * c[2] + t * t * b[2]) / 2];
+}
 
 /**
  * Draw segment `i` of a stroke. Segments are numbered so that drawing
  * 0..segmentCount-1 in order gives the whole stroke, and drawing them one at a
  * time while the pen moves gives exactly the same picture.
+ *
+ * Pen ink is filled as one outline whose width follows the pressure smoothly,
+ * like a real ballpoint line, rather than as separate fixed-width pieces.
  */
 export function drawSegment(ctx, stroke, i, final) {
   const pts = stroke.points;
   const n = pts.length;
-  ctx.strokeStyle = stroke.color;
-  ctx.fillStyle = stroke.color;
+  const paper = ctx.inkPaper || "#ffffff";
   if (n === 1) {
     if (!final) return;
-    const w = widthAt(stroke.size, pts[0][2]);
+    const [x, y, p] = pts[0];
+    ctx.fillStyle = inkColor(stroke.color, paper, inkAmount(p, 0));
     ctx.beginPath();
-    ctx.arc(pts[0][0], pts[0][1], w / 2, 0, Math.PI * 2);
+    ctx.arc(x, y, widthAt(stroke.size, p) / 2, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
-  ctx.beginPath();
+  // A quadratic curve from a, bent towards c, ending at b (a straight line for the two ends).
+  let a, b, c;
   if (i === 0) {
-    // From the first point to the midpoint of the first pair.
-    const m = mid(pts[0], pts[1]);
-    ctx.lineWidth = widthAt(stroke.size, pts[0][2]);
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    ctx.lineTo(m[0], m[1]);
+    a = pts[0];
+    b = mid(pts[0], pts[1]);
+    c = mid(a, b);
   } else if (i < n - 1) {
-    // Smooth curve through point i, between the midpoints on either side.
-    const a = mid(pts[i - 1], pts[i]);
-    const b = mid(pts[i], pts[i + 1]);
-    ctx.lineWidth = widthAt(stroke.size, pts[i][2]);
-    ctx.moveTo(a[0], a[1]);
-    ctx.quadraticCurveTo(pts[i][0], pts[i][1], b[0], b[1]);
+    a = mid(pts[i - 1], pts[i]);
+    c = pts[i];
+    b = mid(pts[i], pts[i + 1]);
   } else {
-    // Tail: last midpoint to the last point.
-    const a = mid(pts[n - 2], pts[n - 1]);
-    ctx.lineWidth = widthAt(stroke.size, pts[n - 1][2]);
-    ctx.moveTo(a[0], a[1]);
-    ctx.lineTo(pts[n - 1][0], pts[n - 1][1]);
+    a = mid(pts[n - 2], pts[n - 1]);
+    b = pts[n - 1];
+    c = mid(a, b);
   }
-  ctx.stroke();
+  // One shade per piece, averaged over the neighbouring pen samples, so the ink darkens and
+  // lightens gradually with no visible joins. Only samples up to i + 1 are used: those are
+  // already known when this piece is drawn live, so live and redrawn ink match exactly.
+  let sum = 0;
+  let count = 0;
+  for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 1); j++) {
+    const g = j > 0 ? Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]) : 0;
+    sum += inkAmount(pts[j][2], g);
+    count++;
+  }
+  // A ballpoint drops a little extra ink where it first touches down.
+  const amount = sum / count + (i === 0 ? 0.08 : i === 1 ? 0.04 : 0);
+  ctx.fillStyle = inkColor(stroke.color, paper, amount);
+  const ra = widthAt(stroke.size, a[2]);
+  const rb = widthAt(stroke.size, b[2]);
+  const rc = widthAt(stroke.size, c[2]);
+  if (Math.max(ra, rb, rc) - Math.min(ra, rb, rc) < 0.4) {
+    // Width barely changes here: a plain round-capped line looks the same and is much cheaper.
+    ctx.strokeStyle = ctx.fillStyle;
+    ctx.lineWidth = (ra + rb + 2 * rc) / 4;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.quadraticCurveTo(c[0], c[1], b[0], b[1]);
+    ctx.stroke();
+    return;
+  }
+  const l1 = Math.hypot(c[0] - a[0], c[1] - a[1]);
+  const l2 = Math.hypot(b[0] - c[0], b[1] - c[1]);
+  const steps = clamp(Math.ceil((l1 + l2) / STEP), 1, MAX_STEPS);
+  ctx.beginPath();
+  const turn = l1 && l2 ? ((c[0] - a[0]) * (b[0] - c[0]) + (c[1] - a[1]) * (b[1] - c[1])) / (l1 * l2) : 1;
+  if (turn < 0.5 || l1 + l2 < 1e-6) {
+    // Hairpin turns (over 60 degrees): an outline would fold over itself, so join round capsules.
+    let prev = sampleAt(a, c, b, 0, stroke.size);
+    for (let s = 1; s <= steps; s++) {
+      const cur = sampleAt(a, c, b, s / steps, stroke.size);
+      capsule(ctx, prev[0], prev[1], prev[4], cur[0], cur[1], cur[4]);
+      prev = cur;
+    }
+    ctx.fill();
+    return;
+  }
+  // One outline: down the left edge, round the end, back up the right edge, round the start.
+  const samples = [];
+  for (let s = 0; s <= steps; s++) samples.push(sampleAt(a, c, b, s / steps, stroke.size));
+  const [x0, y0, nx0, ny0, r0] = samples[0];
+  ctx.moveTo(x0 + nx0 * r0, y0 + ny0 * r0);
+  for (let s = 1; s <= steps; s++) {
+    const [x, y, nx, ny, r] = samples[s];
+    ctx.lineTo(x + nx * r, y + ny * r);
+  }
+  const [xe, ye, nxe, nye, re] = samples[steps];
+  const ae = Math.atan2(nye, nxe);
+  ctx.arc(xe, ye, re, ae, ae - Math.PI, true);
+  for (let s = steps - 1; s >= 0; s--) {
+    const [x, y, nx, ny, r] = samples[s];
+    ctx.lineTo(x - nx * r, y - ny * r);
+  }
+  if (i === 0) {
+    // Only the very start needs a round end: every other piece begins under the previous one's end cap.
+    const as = Math.atan2(-ny0, -nx0);
+    ctx.arc(x0, y0, r0, as, as - Math.PI, true);
+  }
+  ctx.closePath();
+  ctx.fill();
 }
 
 /**
@@ -68,9 +206,11 @@ export function segmentCount(n) {
   return n <= 1 ? 1 : n;
 }
 
-export function prepare(ctx) {
+/** Get a context ready for ink. Give the paper colour when it is known: light ink is mixed towards it. */
+export function prepare(ctx, paper) {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  if (paper) ctx.inkPaper = normalizeHex(paper) || "#ffffff";
 }
 
 export function drawStroke(ctx, stroke) {
@@ -153,7 +293,7 @@ export function pageSize(landscape) {
 
 export function drawPage(ctx, page, background, w = PAGE_W, h = PAGE_H, paper = "#ffffff") {
   drawBackground(ctx, background, w, h, paper);
-  prepare(ctx);
+  prepare(ctx, paper);
   for (const s of page.strokes) drawStroke(ctx, s);
 }
 
@@ -196,7 +336,7 @@ export function drawOcrPage(ctx, page, bounds) {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, bounds.w, bounds.h);
   ctx.translate(-bounds.x, -bounds.y);
-  prepare(ctx);
+  prepare(ctx, "#ffffff");
   for (const s of page.strokes) drawStroke(ctx, s);
 }
 
@@ -360,11 +500,15 @@ export function roundPoint(x, y, p) {
   ];
 }
 
-/** Convert a raw pointer pressure into the value we store. */
-export function normalisePressure(pointerType, pressure, previous) {
+/**
+ * Convert a raw pointer pressure into the value we store. `calibration` ({lo, hi}) is this
+ * device's light and firm pressure, so every stylus uses the full range.
+ */
+export function normalisePressure(pointerType, pressure, previous, calibration = null) {
   let p;
   if (pointerType === "pen") {
-    p = pressure > 0 ? pressure : previous ?? 0.5;
+    if (pressure > 0 && calibration) p = (pressure - calibration.lo) / (calibration.hi - calibration.lo);
+    else p = pressure > 0 ? pressure : previous ?? 0.5;
   } else {
     p = 0.5; // mice and fingers have no real pressure
   }
@@ -725,4 +869,19 @@ export function stepZoom(zoom, dir, presets) {
   const eps = 0.01;
   if (dir > 0) return presets.find((z) => z > zoom + eps) ?? zoom;
   return [...presets].reverse().find((z) => z < zoom - eps) ?? zoom;
+}
+
+/**
+ * Work out a stylus's pressure range from samples written lightly and firmly.
+ * Returns {lo, hi}, or null when the firm samples weren't clearly firmer.
+ */
+export function pressureCalibration(light, firm) {
+  const pct = (xs, q) => {
+    const v = xs.filter((x) => Number.isFinite(x) && x > 0).sort((m, n) => m - n);
+    return v.length ? v[Math.min(v.length - 1, Math.floor(q * v.length))] : NaN;
+  };
+  const lo = pct(light, 0.1);
+  const hi = pct(firm, 0.9);
+  if (!(hi - lo >= 0.1) || lo < 0 || hi > 1) return null;
+  return { lo: Math.round(lo * 1000) / 1000, hi: Math.round(hi * 1000) / 1000 };
 }

@@ -4,6 +4,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import {
   PAGE_W, PAGE_H, drawSegment, drawStroke, prepare, segmentCount, distToSegment, strokeHitsCircle,
   roundPoint, normalisePressure, widthAt, drawPage, pinchFrame, stepZoom, pageInkBounds, pageSize, touchPolicy,
+  inkAmount, inkColor, pressureCalibration,
 } from "../../static/js/ink.js";
 
 function rng(seed) {
@@ -157,4 +158,51 @@ test("touchPolicy: pen nearby allows pinch gestures only; palm and pen contact r
   assert.equal(touchPolicy(palm, opts()), "reject");
   assert.equal(touchPolicy(palm, opts({ lastPenAt: 9_800 })), "reject");
   assert.equal(touchPolicy({ pointerType: "pen" }, opts({ activePointerType: "pen" })), "ok");
+});
+
+test("ballpoint: firmer is darker, faster is lighter, width barely changes", () => {
+  assert.ok(inkAmount(1, 0) > inkAmount(0.5, 0));
+  assert.ok(inkAmount(0.5, 0) > inkAmount(0.05, 0));
+  assert.ok(inkAmount(0.5, 20) < inkAmount(0.5, 2));
+  for (const p of [0, 0.3, 1, NaN]) for (const v of [0, 5, 100, NaN]) {
+    const a = inkAmount(p, v);
+    assert.ok(a >= 0.45 && a <= 1, `${p} ${v} ${a}`);
+  }
+  assert.ok(widthAt(10, 1) / widthAt(10, 0) < 1.5); // a ballpoint doesn't flare like a brush
+  assert.equal(inkColor("#123456", "#ffffff", 1), "#123456");
+  assert.equal(inkColor("#000000", "#ffffff", 0.5), "#808080");
+  assert.equal(inkColor("#000000", "#fbf5e6", 0), "#fbf5e6"); // thin ink shows the paper, not white
+});
+
+test("ballpoint line is continuous while pressure changes", () => {
+  const c = createCanvas(700, 120);
+  const ctx = c.getContext("2d");
+  drawPage(ctx, { strokes: [] }, "blank", 700, 120, "#ffffff");
+  const points = [];
+  for (let x = 50; x <= 650; x += 6) points.push([x, 60 + Math.sin(x / 40) * 4, (x - 50) / 600]);
+  drawStroke(ctx, { color: "#000000", size: 8, points });
+  const px = ctx.getImageData(0, 0, 700, 120).data;
+  const dark = (x, y) => px[(y * 700 + x) * 4] < 160;
+  const thickness = (x) => {
+    let t = 0;
+    for (let y = 0; y < 120; y++) if (dark(x, y)) t++;
+    return t;
+  };
+  for (let x = 55; x <= 645; x++) assert.ok(thickness(x) > 0, `gap at x=${x}`);
+  assert.ok(thickness(600) >= thickness(100)); // firmer end is at least as wide
+  // and darker
+  const darkest = (x) => Math.min(...Array.from({ length: 120 }, (_, y) => px[(y * 700 + x) * 4]));
+  assert.ok(darkest(620) < darkest(70));
+});
+
+test("pressure calibration stretches a stylus's own range", () => {
+  const light = Array.from({ length: 60 }, (_, i) => 0.2 + (i % 10) * 0.01);
+  const firm = Array.from({ length: 60 }, (_, i) => 0.5 + (i % 10) * 0.02);
+  const cal = pressureCalibration(light, firm);
+  assert.ok(cal && cal.lo >= 0.2 && cal.lo <= 0.22 && cal.hi >= 0.66 && cal.hi <= 0.68, JSON.stringify(cal));
+  assert.equal(normalisePressure("pen", cal.hi, null, cal), 1);
+  assert.equal(normalisePressure("pen", cal.lo, null, cal), 0.05);
+  assert.equal(normalisePressure("mouse", 0.9, null, cal), 0.5);
+  assert.equal(pressureCalibration(light, light), null); // firm wasn't firmer
+  assert.equal(pressureCalibration([], firm), null);
 });
