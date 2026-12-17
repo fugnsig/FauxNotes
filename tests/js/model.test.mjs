@@ -213,6 +213,14 @@ test("shape snapping and lasso geometry + fuzz", () => {
   ];
   assert.equal(detectShape(rectPts)?.kind, "rectangle");
 
+  // Colouring in: a long back-and-forth fill must stay freehand, not snap to a rectangle.
+  const fillPts = [];
+  for (let row = 0; row <= 20; row++) {
+    for (let i = 0; i <= 10; i++) fillPts.push([row % 2 ? 200 - i * 10 : 100 + i * 10, 100 + row * 5, 0.5]);
+  }
+  for (let row = 20; row >= 0; row--) fillPts.push([100, 100 + row * 5, 0.5]);
+  assert.equal(detectShape(fillPts), null);
+
   // Lasso containment
   const box = [[0, 0], [100, 0], [100, 100], [0, 100]];
   assert.ok(pointInPolygon(50, 50, box));

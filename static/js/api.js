@@ -33,6 +33,12 @@ export class NetworkError extends Error {
   }
 }
 
+let failureHook = null;
+/** Developer mode: called with a description of every failed request. */
+export function onApiFailure(fn) {
+  failureHook = fn;
+}
+
 export async function api(method, url, body, { timeout = 30000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -48,6 +54,7 @@ export async function api(method, url, body, { timeout = 30000 } = {}) {
       cache: "no-store",
     });
   } catch (err) {
+    failureHook?.(`${method} ${url} failed: ${err?.name}: ${err?.message}`);
     throw new NetworkError(err && err.name === "AbortError" ? "The PC took too long to answer" : "Can't reach your PC");
   } finally {
     clearTimeout(timer);
@@ -62,6 +69,7 @@ export async function api(method, url, body, { timeout = 30000 } = {}) {
     }
   }
   if (!res.ok) {
+    failureHook?.(`${method} ${url} -> HTTP ${res.status} ${(data && data.error) || ""}`);
     throw new ApiError(res.status, (data && data.error) || `Request failed (${res.status})`, data);
   }
   return data;

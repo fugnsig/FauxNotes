@@ -48,6 +48,7 @@
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><rect width="12" height="18" x="3" y="3" rx="2"/><path d="M19 9a4 4 0 0 1 2 3.5V15"/><path d="m19 13 2 2 2-2"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
   </svg>
 
@@ -123,6 +124,7 @@
           <button id="menu-pin" class="menu-item" type="button" data-action="toggle-pin"><svg class="icon"><use href="#i-pin"/></svg><span>Pin note</span></button>
           <button class="menu-item" type="button" data-action="notebook"><svg class="icon"><use href="#i-folder"/></svg>Set notebook…</button>
           <button class="menu-item" type="button" data-action="pdf"><svg class="icon"><use href="#i-file"/></svg>Open as PDF</button>
+          <button class="menu-item" type="button" data-action="share"><svg class="icon"><use href="#i-share"/></svg>Share…</button>
           <div class="menu-sep" role="separator"></div>
           <button class="menu-item" type="button" data-action="clear-page"><svg class="icon"><use href="#i-clear"/></svg>Clear this page</button>
           <button class="menu-item danger" type="button" data-action="delete-page"><svg class="icon"><use href="#i-trash"/></svg>Delete this page</button>
@@ -242,6 +244,37 @@
     </form>
   </dialog>
 
+  <dialog id="share-ready" class="dialog" aria-labelledby="share-ready-title">
+    <form method="dialog">
+      <h2 id="share-ready-title">Ready to share</h2>
+      <p id="share-ready-name"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn" type="submit">Cancel</button>
+        <button value="share" id="share-ready-go" class="btn btn-primary" type="submit">Share</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="secure-dialog" class="dialog connect-dialog" aria-labelledby="secure-title">
+    <form method="dialog">
+      <h2 id="secure-title">Turn on sharing on this device</h2>
+      <p>Email, WhatsApp, Messages, Drive and the other share options need FauxNotes' secure address. Set it up once:</p>
+      <ol class="connect-steps">
+        <li><a class="btn btn-small" href="/api/connect/ca.crt">Download the certificate</a></li>
+        <li>Install it.<br>
+          <strong>iPhone / iPad:</strong> Settings › Profile Downloaded › Install. Then Settings › General › About › Certificate Trust Settings and turn on <em>FauxNotes Local CA</em>.<br>
+          <strong>Android:</strong> Settings › Security › Encryption &amp; credentials › Install a certificate › CA certificate, then pick the downloaded file.</li>
+        <li>Tap <strong>Open secure version</strong>. From then on FauxNotes opens there by itself.</li>
+      </ol>
+      <p class="connect-tip">The certificate only works for FauxNotes on your home network, not for other web sites.</p>
+      <div class="dialog-actions">
+        <button value="pdf" class="btn" type="submit">Just download the PDF</button>
+        <button value="cancel" class="btn" type="submit">Cancel</button>
+        <button value="secure" class="btn btn-primary" type="submit">Open secure version</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="settings-dialog" class="dialog settings-dialog" aria-labelledby="settings-title">
     <form id="settings-form">
       <h2 id="settings-title">Address &amp; port settings</h2>
@@ -296,6 +329,16 @@
           <span>Ask to add FauxNotes to the Home screen on tablets &amp; phones</span>
         </label>
         <div class="settings-hint">Shows a quick shortcut prompt tailored to your mobile browser (Chrome, Firefox, Samsung Internet, Edge, Safari, and more).</div>
+      </div>
+      <div class="settings-section">
+        <div class="settings-section-head">
+          <span>Developer mode</span>
+        </div>
+        <label class="toggle-row">
+          <input id="settings-dev-mode" type="checkbox">
+          <span>Write a diagnostic log on the PC</span>
+        </label>
+        <div class="settings-hint">Records every request, secure-connection problem and error from each device in <code>logs\fauxnotes.log</code> in the FauxNotes folder. Turn it off when you're done.</div>
       </div>
       <div class="settings-section">
         <div class="settings-section-head">

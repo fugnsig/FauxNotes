@@ -32,8 +32,10 @@ from pennotes.settings import (  # noqa: E402
     format_url,
     load_settings,
     save_settings,
+    saved_dev_mode,
 )
 from pennotes.store import NoteStore  # noqa: E402
+from pennotes.tls import TLS_DIR  # noqa: E402
 from pennotes.tray import TrayIcon  # noqa: E402
 from pennotes.web import PenNotesServer, lan_addresses  # noqa: E402
 
@@ -176,6 +178,8 @@ class _ServerController:
             ("0.0.0.0", port),
             self.store,
             mdns_name=clean_mdns,
+            tls_dir=TLS_DIR,
+            dev_mode=saved_dev_mode(),
             on_reconfigure=self.on_reconfigure,
         )
         mdns: MdnsResponder | None = None

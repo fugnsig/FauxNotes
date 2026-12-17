@@ -20,8 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pennotes import __version__
 from pennotes.mdns import MdnsResponder, normalize_mdns_name, pick_address
-from pennotes.settings import default_mdns_name, default_port, format_url
+from pennotes.settings import default_mdns_name, default_port, format_url, saved_dev_mode
 from pennotes.store import NoteStore, default_notes_dir
+from pennotes.tls import TLS_DIR
 from pennotes.tray import TrayIcon
 from pennotes.web import PenNotesServer, lan_addresses
 
@@ -109,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
                     (host, cur_port),
                     store,
                     mdns_name=cur_mdns,
+                    tls_dir=TLS_DIR,
+                    dev_mode=saved_dev_mode(),
                     on_reconfigure=request_reconfig,
                 )
             except OSError as exc:

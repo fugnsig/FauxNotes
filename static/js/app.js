@@ -1,5 +1,5 @@
 // FauxNotes - the browser app. Library of notes plus the pen editor.
-import { api, ApiError, CLIENT_ID, DEVICE_ID, NetworkError, sendLive } from "./api.js";
+import { api, ApiError, CLIENT_ID, DEVICE_ID, NetworkError, onApiFailure, sendLive } from "./api.js";
 import {
   cleanStroke, deglitchStrokeStart, drawPage, drawOcrPage, drawSegment, drawStroke,
   hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, pageSize, pinchFrame, prepare, stepZoom, touchPolicy, roundPoint, normalisePressure,
@@ -78,6 +78,7 @@ const state = {
   liveStatus: "connecting",
   liveClients: 1,
   pendingSync: 0,
+  devMode: false,
   syncingOffline: false,
   offlinePollTimer: null,
   followRemote: prefs.followRemote,
@@ -99,6 +100,14 @@ const state = {
 };
 
 function loadPrefs() {
+  // Settings carried from the http address on the switch to https (browsers store them per address).
+  const carried = new URLSearchParams(location.search).get("prefs");
+  if (carried) {
+    try { localStorage.setItem(PREFS_KEY, carried); } catch { /* ignore */ }
+    const url = new URL(location.href);
+    url.searchParams.delete("prefs");
+    history.replaceState(null, "", url);
+  }
   const d = {
     color: COLORS[0][0],
     highlightColor: HIGHLIGHT_COLORS[0][0],
@@ -1948,6 +1957,8 @@ async function menuAction(action) {
       if (win) win.close();
       toast("Save the note first to open it as a PDF.", { error: true });
     }
+  } else if (action === "share") {
+    await shareNote(m);
   } else if (action === "clear-page") {
     if (await confirmDialog("Clear this page?", "Everything on this page will be erased. You can undo this.", "Clear page")) {
       m.clearPage(state.page);
@@ -1964,6 +1975,161 @@ async function menuAction(action) {
   } else if (action === "delete-note") {
     await deleteNote(m.id, m.title);
   }
+}
+
+// Developer mode: this device's errors are kept (capped) from page load and sent to the PC's
+// log once the PC says developer mode is on, so problems before a connection still arrive.
+const devLog = [];
+let devFlushing = false;
+function devReport(msg) {
+  devLog.push(`${new Date().toISOString()} ${msg}`);
+  if (devLog.length > 300) devLog.shift();
+  flushDevLog();
+}
+async function flushDevLog() {
+  if (!state.devMode || devFlushing || !devLog.length) return;
+  devFlushing = true;
+  const entries = devLog.splice(0, 100);
+  try {
+    const res = await fetch("/api/debug/log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entries }),
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(String(res.status));
+  } catch {
+    devLog.unshift(...entries);
+    devFlushing = false;
+    return;
+  }
+  devFlushing = false;
+  flushDevLog();
+}
+function startDevLog() {
+  onApiFailure(devReport);
+  window.addEventListener("error", (e) => devReport(`script error: ${e.message} at ${e.filename}:${e.lineno}:${e.colno}`));
+  window.addEventListener("unhandledrejection", (e) => devReport(`unhandled: ${e.reason?.stack || e.reason}`));
+  window.addEventListener("online", () => devReport("browser says online"));
+  window.addEventListener("offline", () => devReport("browser says offline"));
+  devReport(`page ${location.href} secure=${window.isSecureContext} online=${navigator.onLine} ` +
+    `sw=${Boolean(navigator.serviceWorker?.controller)} share=${typeof navigator.share} ua=${navigator.userAgent}`);
+  const learn = () => api("GET", "/api/settings").then((i) => { state.devMode = Boolean(i.dev_mode); flushDevLog(); }).catch(() => {});
+  learn();
+  setInterval(() => (state.devMode ? flushDevLog() : learn()), 30000);
+}
+
+async function secureUrl() {
+  const url = new URL(location.href);
+  url.protocol = "https:";
+  // Android often can't resolve .local names over https; the PC's LAN address always works.
+  if (url.hostname.endsWith(".local")) {
+    try {
+      url.host = new URL((await api("GET", "/api/connect")).ip_url).host;
+    } catch { /* keep the name */ }
+  }
+  try { url.searchParams.set("prefs", localStorage.getItem(PREFS_KEY) || "{}"); } catch { /* ignore */ }
+  return url.href;
+}
+
+// The secure address works offline too; a tablet moves to it once it trusts FauxNotes' certificate.
+// Browser storage is per address, so queued notes sync to the PC first; this runs again when the queue empties.
+let upgradeProbed = false;
+async function upgradeIfTrusted() {
+  if (upgradeProbed || window.isSecureContext || location.protocol !== "http:" || state.pendingSync > 0) return;
+  if (state.activePointer !== null || state.model?.hasUnsaved()) return;
+  upgradeProbed = true;
+  const target = await secureUrl();
+  try {
+    await fetch(`${new URL(target).origin}/api/health`, { mode: "no-cors", cache: "no-store" });
+  } catch {
+    devReport(`https probe to ${target} failed`);
+    return; // certificate not installed (or no HTTPS): keep using http
+  }
+  if (state.pendingSync > 0 || state.activePointer !== null || state.model?.hasUnsaved()) {
+    upgradeProbed = false; // something changed during the probe; try again later
+    return;
+  }
+  location.replace(target);
+}
+
+// saveNow() returns false when there is nothing to save, so check the note itself.
+async function ensureSaved(m) {
+  if (m.revision === 0 && !m.hasUnsaved()) m.dirtyPages.add(0);
+  if (m.hasUnsaved()) await saveNow({ immediate: true });
+  return !m.hasUnsaved() && m.revision > 0;
+}
+
+// Browsers only open the share sheet right after a tap. Saving and fetching the PDF can
+// outlast the first one, so then ask for a second tap and share inside it.
+function shareFile(data) {
+  if (navigator.userActivation?.isActive) return navigator.share(data);
+  const dlg = $("#share-ready");
+  const btn = $("#share-ready-go");
+  $("#share-ready-name").textContent = data.files[0].name;
+  return new Promise((resolve, reject) => {
+    const go = () => resolve(navigator.share(data));
+    btn.addEventListener("click", go, { once: true });
+    dlg.addEventListener("close", () => {
+      btn.removeEventListener("click", go);
+      if (dlg.returnValue !== "share") reject(new DOMException("Share cancelled", "AbortError"));
+    }, { once: true });
+    dlg.returnValue = "cancel";
+    openDialog(dlg);
+  });
+}
+
+async function shareNote(m) {
+  // Firefox can't share files even over https, so the certificate setup would gain nothing there.
+  const canEverShareFiles = !/Firefox\//.test(navigator.userAgent);
+  if (!window.isSecureContext && canEverShareFiles) {
+    const dlg = $("#secure-dialog");
+    const choice = await new Promise((resolve) => {
+      dlg.addEventListener("close", () => resolve(dlg.returnValue), { once: true });
+      dlg.returnValue = "cancel";
+      openDialog(dlg);
+    });
+    if (choice === "secure") {
+      if (state.pendingSync > 0) await syncOfflineQueue();
+      if (state.pendingSync > 0 || !(await ensureSaved(m))) {
+        toast("Let your notes finish syncing first, then try again.", { error: true });
+      } else {
+        location.href = await secureUrl();
+      }
+      return;
+    }
+    if (choice !== "pdf") return;
+  }
+  if (!(await ensureSaved(m))) {
+    toast("Save the note first to share it.", { error: true });
+    return;
+  }
+  let file;
+  try {
+    const res = await fetch(`/api/notes/${encodeURIComponent(m.id)}/note.pdf`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`server said ${res.status}`);
+    const name = `${(m.title || "Note").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Note"}.pdf`;
+    file = new File([await res.blob()], name, { type: "application/pdf" });
+  } catch (err) {
+    devReport(`share: PDF fetch failed: ${err.name}: ${err.message}`);
+    toast(`Couldn't prepare the PDF to share (${err.message || err.name}).`, { error: true, ms: 8000 });
+    return;
+  }
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await shareFile({ files: [file], title: m.title || "Note" });
+      return;
+    } catch (err) {
+      devReport(`share: ${err.name}: ${err.message}`);
+      if (err.name === "AbortError") return;
+    }
+  } else {
+    devReport(`share: canShare(files) is false or missing (${typeof navigator.canShare})`);
+  }
+  const a = el("a", { href: URL.createObjectURL(file), download: file.name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  toast("PDF downloaded. Share it from your Downloads.");
 }
 
 async function openConnectDialog() {
@@ -2047,6 +2213,7 @@ async function openSettingsDialog() {
     $("#settings-pin-clear").hidden = !hasPin;
     $("#settings-pin").placeholder = hasPin ? "Enter new passcode to change" : "Enter 4+ characters to lock";
     updateTrashUi(info.trash);
+    $("#settings-dev-mode").checked = Boolean(info.dev_mode);
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       openLockDialog();
@@ -2193,6 +2360,7 @@ function updateLiveUi() {
 async function refreshPendingCount() {
   state.pendingSync = await vault.getPendingCount();
   updateLiveUi();
+  if (state.pendingSync === 0) upgradeIfTrusted();
   if (state.pendingSync > 0 && !state.offlinePollTimer) {
     state.offlinePollTimer = setInterval(() => {
       if (state.pendingSync > 0) syncOfflineQueue();
@@ -2433,6 +2601,7 @@ function startLiveSync() {
     state.hadSseOpen = true;
   });
   es.addEventListener("error", () => {
+    devReport(`live sync error, readyState=${es.readyState}`);
     state.liveStatus = navigator.onLine ? "connecting" : "offline";
     updateLiveUi();
   });
@@ -2526,6 +2695,7 @@ function wire() {
       // Service Worker requires HTTPS or localhost; IndexedDB offline vault still works on HTTP LAN.
     });
   }
+  startDevLog();
   refreshPendingCount();
   // Persistently stop the Home screen prompt (installed, or user opted out).
   const stopInstallPrompt = () => {
@@ -2589,6 +2759,17 @@ function wire() {
       toast("Address copied");
     } catch {
       toast(text);
+    }
+  });
+  $("#settings-dev-mode").addEventListener("change", async (e) => {
+    try {
+      const res = await api("PUT", "/api/settings", { dev_mode: e.target.checked });
+      state.devMode = Boolean(res.dev_mode);
+      if (state.devMode) devReport("developer mode turned on from this device");
+      toast(state.devMode ? "Developer mode on: logging to logs\\fauxnotes.log on your PC" : "Developer mode off");
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      toast(`Couldn't change developer mode: ${err.message}`, { error: true });
     }
   });
   $("#settings-install-prompt").addEventListener("change", (e) => {

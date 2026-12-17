@@ -636,6 +636,8 @@ export function detectShape(points) {
   const h = maxY - minY;
   const span = Math.max(w, h);
   if (span < 30 || Math.min(w, h) < 20) return null;
+  // A drawn shape goes round about once; colouring in covers its area many times over.
+  if (pathLen > 2 * (w + h) * 1.6) return null;
   const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1]);
   if (closeDist > Math.max(48, span * 0.28)) return null;
 

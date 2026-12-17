@@ -17,6 +17,7 @@ import re
 import secrets
 import socket
 import socketserver
+import ssl
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from collections.abc import Callable, Iterable
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -32,7 +34,8 @@ from . import __version__
 from .mdns import normalize_mdns_name, pick_address
 from .qr import qr_svg
 from .settings import format_url, hash_pin, save_settings, saved_pin_hash, verify_pin
-from .store import InvalidNoteId, NoteNotFound, NoteStore, RevisionConflict, StoreError
+from .store import APP_DIR, InvalidNoteId, NoteNotFound, NoteStore, RevisionConflict, StoreError
+from .tls import ca_der, ensure_certificates
 from .validation import (
     ValidationError,
     clean_client_id,
@@ -140,6 +143,31 @@ def local_names() -> set[str]:
     except OSError:
         pass
     return names
+
+
+LOG_FILE = APP_DIR / "logs" / "fauxnotes.log"
+_dev_handlers: list[logging.Handler] = []  # holds the log file handler while developer mode is on
+
+
+def set_dev_mode(on: bool) -> None:
+    """Developer mode: log every request, TLS handshake and client-reported error to a file."""
+    pkg = logging.getLogger("pennotes")
+    if on and not _dev_handlers:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(LOG_FILE, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        _dev_handlers.append(handler)
+        pkg.addHandler(handler)
+        pkg.setLevel(logging.DEBUG)
+        log.info(
+            "Developer mode on: FauxNotes %s, Python %s, %s", __version__, sys.version.split()[0], ssl.OPENSSL_VERSION
+        )
+    elif not on and _dev_handlers:
+        log.info("Developer mode off")
+        old = _dev_handlers.pop()
+        pkg.removeHandler(old)
+        old.close()
+        pkg.setLevel(logging.NOTSET)
 
 
 class EventHub:
@@ -272,6 +300,8 @@ class PenNotesServer(ThreadingHTTPServer):
         mdns_name: str | None = None,
         on_reconfigure: Callable[[int, str], None] | None = None,
         pin_hash: str | None = None,
+        tls_dir: Path | None = None,
+        dev_mode: bool = False,
     ) -> None:
         self.store = store
         self.static_index = build_static_index(static_dir)
@@ -296,6 +326,41 @@ class PenNotesServer(ThreadingHTTPServer):
             if cleaned:
                 self.allowed_names.add(cleaned)
         super().__init__(address, Handler)
+        self.dev_mode = dev_mode
+        set_dev_mode(dev_mode)
+        # HTTPS shares the port with HTTP: plain HTTP stays available to set up a tablet.
+        self.tls_dir = tls_dir
+        self.ssl_context: ssl.SSLContext | None = None
+        if tls_dir is not None:
+            names = self.allowed_names | set(lan_addresses()) | {"127.0.0.1"}
+            try:
+                self.ssl_context = ensure_certificates(tls_dir, names)
+                log.info("HTTPS on port %s for %s", self.server_port, ", ".join(sorted(names)))
+            except (OSError, ValueError, ssl.SSLError):
+                log.exception("Could not set up HTTPS; serving HTTP only")
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        if self.ssl_context is None:
+            super().finish_request(request, client_address)
+            return
+        request.settimeout(REQUEST_TIMEOUT_S)
+        try:
+            is_tls = request.recv(1, socket.MSG_PEEK) == b"\x16"  # TLS handshake record
+        except OSError:
+            return  # connection opened and dropped without a request: normal for browsers
+        if is_tls:
+            try:
+                request = self.ssl_context.wrap_socket(request, server_side=True)
+            except (OSError, ssl.SSLError) as exc:
+                log.info("TLS handshake from %s failed: %s", client_address[0], exc)
+                return
+            log.debug("TLS %s from %s", request.version(), client_address[0])
+        try:
+            super().finish_request(request, client_address)
+        finally:
+            if is_tls:
+                with contextlib.suppress(OSError):
+                    request.close()
 
     def create_session(self) -> str:
         token = secrets.token_urlsafe(32)
@@ -347,6 +412,7 @@ class PenNotesServer(ThreadingHTTPServer):
             "easy_url": easy_url,
             "ip_url": ip_url,
             "primary_url": easy_url or ip_url,
+            "secure": self.ssl_context is not None,
             "mdns_name": self.mdns_name,
             "notes_dir": str(self.store.root),
         }
@@ -619,6 +685,29 @@ class Handler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.OK, self.server.connect_info())
             return
 
+        if path == "/api/connect/ca.crt" and method in ("GET", "HEAD") and self.server.tls_dir is not None:
+            self._send(
+                HTTPStatus.OK,
+                ca_der(self.server.tls_dir),
+                "application/x-x509-ca-cert",
+                {"Content-Disposition": 'attachment; filename="FauxNotes-CA.crt"'},
+            )
+            return
+
+        if path == "/api/debug/log" and method == "POST":
+            if not self.server.dev_mode:
+                raise HttpError(HTTPStatus.NOT_FOUND, "developer mode is off")
+            data = self._read_json(MAX_SMALL_BODY)
+            entries = data.get("entries") if isinstance(data, dict) else None
+            if not isinstance(entries, list):
+                raise ValidationError("entries must be a list")
+            for entry in entries[:100]:
+                if isinstance(entry, str):
+                    # Escaped so a client cannot forge extra log lines.
+                    log.info("client %s: %s", self.client_address[0], entry[:4000].encode("unicode_escape").decode())
+            self._json(HTTPStatus.OK, {"ok": True})
+            return
+
         if path == "/api/events" and method == "GET":
             self._serve_events()
             return
@@ -650,6 +739,7 @@ class Handler(BaseHTTPRequestHandler):
                         "can_change": self.server.on_reconfigure is not None,
                         "pin_enabled": bool(self.server.pin_hash),
                         "trash": store.trash_info(),
+                        "dev_mode": self.server.dev_mode,
                     },
                 )
                 return
@@ -667,7 +757,10 @@ class Handler(BaseHTTPRequestHandler):
                     clean_mdns = normalize_mdns_name(raw_name)
                 except ValueError as exc:
                     raise ValidationError(str(exc)) from exc
-                net_changed = raw_port != self.server.server_port or clean_mdns != self.server.mdns_name
+                # A request that leaves the name out (e.g. a developer-mode toggle) is not a name change.
+                net_changed = raw_port != self.server.server_port or (
+                    "mdns_name" in data and clean_mdns != self.server.mdns_name
+                )
                 if net_changed:
                     if self.server.on_reconfigure is None:
                         raise HttpError(HTTPStatus.BAD_REQUEST, "port cannot be changed in this mode")
@@ -686,7 +779,13 @@ class Handler(BaseHTTPRequestHandler):
                     if trimmed and (len(trimmed) < 4 or len(trimmed) > 64):
                         raise ValidationError("passcode must be between 4 and 64 characters")
                     new_pin_hash = hash_pin(trimmed) if trimmed else ""
-                save_settings(raw_port, clean_mdns, pin_hash=new_pin_hash)
+                dev_mode = data.get("dev_mode")
+                if dev_mode is not None and not isinstance(dev_mode, bool):
+                    raise ValidationError("dev_mode must be true or false")
+                save_settings(raw_port, clean_mdns, pin_hash=new_pin_hash, dev_mode=dev_mode)
+                if dev_mode is not None:
+                    self.server.dev_mode = dev_mode
+                    set_dev_mode(dev_mode)
                 # Only touch the live passcode once everything is checked and saved.
                 pin_changed = new_pin_hash is not None
                 extra_headers: dict[str, str] | None = None
@@ -703,6 +802,7 @@ class Handler(BaseHTTPRequestHandler):
                         "mdns_name": clean_mdns,
                         "pin_enabled": bool(self.server.pin_hash),
                         "pin_changed": pin_changed,
+                        "dev_mode": self.server.dev_mode,
                         "changed": net_changed,
                         "local_url": format_url("localhost", raw_port),
                         "easy_url": format_url(clean_mdns, raw_port),

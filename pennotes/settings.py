@@ -55,6 +55,7 @@ def save_settings(
     *,
     pin_hash: str | None = None,
     start_minimised: bool | None = None,
+    dev_mode: bool | None = None,
     path: Path = SETTINGS_PATH,
 ) -> None:
     current = load_settings(path)
@@ -65,6 +66,9 @@ def save_settings(
     effective_min = current.get("start_minimised", False) if start_minimised is None else start_minimised
     if isinstance(effective_min, bool) and effective_min:
         out["start_minimised"] = True
+    effective_dev = current.get("dev_mode", False) if dev_mode is None else dev_mode
+    if isinstance(effective_dev, bool) and effective_dev:
+        out["dev_mode"] = True
     atomic_write_json(path, out)
 
 
@@ -76,6 +80,10 @@ def default_start_minimised(path: Path = SETTINGS_PATH) -> bool:
         return False
     saved = load_settings(path).get("start_minimised")
     return bool(saved) if isinstance(saved, bool) else False
+
+
+def saved_dev_mode(path: Path = SETTINGS_PATH) -> bool:
+    return load_settings(path).get("dev_mode") is True
 
 
 def saved_pin_hash(path: Path = SETTINGS_PATH) -> str:
