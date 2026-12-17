@@ -82,6 +82,7 @@ const state = {
   pendingSync: 0,
   devMode: false,
   noteLocked: false, // the open note is locked (this device entered the PIN)
+  relocking: null, // the request that locks this device again after leaving a locked note
   penAuto: false,
   folderDialog: "move",
   syncingOffline: false,
@@ -597,6 +598,13 @@ async function openNote(id, seq = state.navSeq) {
   if (state.model?.id === id && !$("#editor").hidden) return;
   await leaveEditor();
   if (seq !== state.navSeq) return;
+  // A note the library already knows is locked asks for the PIN first, so the editor never flashes up.
+  const known = state.libraryNotes.find((n) => n.id === id) || (await vault.getNote(id))?.meta;
+  if (known?.locked && !(await askNotePin())) {
+    if (seq === state.navSeq) location.hash = "#/";
+    return;
+  }
+  if (seq !== state.navSeq) return;
   $("#library").hidden = true;
   $("#editor").hidden = false;
   $("#conflict").hidden = true;
@@ -704,12 +712,14 @@ async function leaveEditor() {
 // preview and PDF until this device enters it; leaving the note locks the device again.
 function relockNotes() {
   state.noteLocked = false;
-  api("POST", "/api/locked/lock").catch(() => {});
+  // Kept so the next PIN check waits for it: otherwise a quick re-tap sees "still unlocked".
+  state.relocking = api("POST", "/api/locked/lock").catch(() => {});
 }
 
 /** Unlock locked notes on this device, asking for the PIN (or to choose one if none is set yet).
  * Resolves true once the PC accepts it. */
 async function askNotePin() {
+  await state.relocking;
   let st = null;
   try {
     st = await api("GET", "/api/locked");
