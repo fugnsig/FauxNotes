@@ -20,9 +20,9 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
   Tablet (Browser)  ──Wi-Fi──►  FauxNotes on your PC  ──►  notes/ folder  ◄──  mcp_server.py  ◄──  Claude
 ```
 
-| Note Editor | Library Overview |
-|---|---|
-| ![FauxNotes Note Editor](docs/screenshot-editor.png) | ![FauxNotes Library Overview](docs/screenshot-library.png) |
+| Note Editor | Library Overview | Locked Note |
+|---|---|---|
+| ![FauxNotes Note Editor](docs/screenshot-editor.png) | ![FauxNotes Library Overview](docs/screenshot-library.png) | ![FauxNotes locked note asking for its PIN](docs/screenshot-locked.png) |
 
 ## Features
 
