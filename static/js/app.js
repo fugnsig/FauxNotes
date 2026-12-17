@@ -2484,7 +2484,7 @@ function updateTrashUi(trash) {
     btn.hidden = true;
   } else {
     badge.textContent = `${count} note${count === 1 ? "" : "s"} · ${formatBytes(bytes)}`;
-    info.textContent = `Auto-purges after ${days} days, or empty now to reclaim space.`;
+    info.textContent = `Auto-purges after ${days} days. Emptying it now works only on the PC itself.`;
     btn.hidden = false;
   }
 }
@@ -3094,7 +3094,7 @@ function wire() {
       updateTrashUi({ count: 0, bytes: 0, retention_days: 30 });
       toast(`Emptied trash (${res.removed} note${res.removed === 1 ? "" : "s"}, freed ${formatBytes(res.freed_bytes)})`);
     } catch (err) {
-      toast(err.message || "Could not empty trash.", { error: true });
+      toast(err instanceof ApiError && err.status === 403 ? "Empty the trash on the PC itself." : err.message || "Could not empty trash.", { error: true });
     }
   });
   $("#follow-btn").addEventListener("click", () => {

@@ -74,6 +74,15 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 }
 .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
 .brand h1 { font-size: 16px; font-weight: 600; }
+.app-version { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; margin-left: -4px; }
+.settings-about { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 16px; font-size: 12px; color: var(--text-3); }
+.gh-badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); text-decoration: none;
+  transition: border-color var(--motion), color var(--motion);
+}
+.gh-badge:hover, .gh-badge:focus-visible { border-color: var(--accent); color: var(--text); }
+.gh-badge .icon { width: 14px; height: 14px; }
 .brand-icon { width: 40px; height: 40px; display: block; flex: none; object-fit: contain; scale: 1.15; } /* icon.png has ~8% transparent margin per side */
 
 .search {

@@ -43,6 +43,8 @@ ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{4}$")
 TMP_MARK = ".tmp-"
 STALE_TMP_SECONDS = 600
 TRASH_RETENTION_DAYS = 30
+TRASH_CHECK_S = 24 * 3600  # while running, look for expired trash once a day
+TRASH_CLOCK_FILE = ".trash-clock.json"  # when the trash was last checked, by the PC clock
 MAX_TRANSCRIPTION_CHARS = 1_000_000
 
 APP_DIR = Path(__file__).resolve().parent.parent
@@ -165,8 +167,10 @@ class NoteStore:
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._folders_lock = threading.Lock()
+        self._purge_lock = threading.Lock()
+        self._next_purge = 0.0
         self.cleanup_stale_temp_files()
-        self.purge_expired_trash()
+        self.purge_if_due()
 
     # ----------------------------------------------------------------- paths
     def folder(self, note_id: str) -> Path:
@@ -322,6 +326,7 @@ class NoteStore:
         return meta
 
     def list_notes(self) -> list[dict[str, Any]]:
+        self.purge_if_due()
         notes = []
         try:
             entries = list(os.scandir(self.root))
@@ -584,9 +589,29 @@ class NoteStore:
         total = sum(self._entry_bytes(p) for p in entries)
         return {"count": len(entries), "bytes": total, "retention_days": TRASH_RETENTION_DAYS}
 
-    def purge_expired_trash(self, max_age_days: int = TRASH_RETENTION_DAYS) -> int:
-        """Permanently delete trashed notes older than max_age_days."""
-        cutoff = time.time() - max(1, max_age_days) * 86400
+    def purge_if_due(self) -> int:
+        """Purge expired trash at startup and then once a day.
+
+        Only notes that had already expired at the previous check go, so a PC clock
+        pushed forward can't empty the trash in one go, and a clock set back purges
+        nothing until it has been checked again.
+        """
+        with self._purge_lock:
+            if time.monotonic() < self._next_purge:
+                return 0
+            self._next_purge = time.monotonic() + TRASH_CHECK_S
+            now = time.time()
+            raw = read_json(self.root / TRASH_CLOCK_FILE)
+            last = raw.get("checked") if isinstance(raw, dict) else None
+            with contextlib.suppress(OSError):
+                atomic_write_json(self.root / TRASH_CLOCK_FILE, {"checked": now})
+            if isinstance(last, bool) or not isinstance(last, (int, float)) or last > now:
+                return 0
+            return self.purge_expired_trash(now=float(last))
+
+    def purge_expired_trash(self, max_age_days: int = TRASH_RETENTION_DAYS, *, now: float | None = None) -> int:
+        """Permanently delete trashed notes older than max_age_days (as of `now`)."""
+        cutoff = (time.time() if now is None else now) - max(1, max_age_days) * 86400
         removed = 0
         for entry in self._trash_entries():
             try:

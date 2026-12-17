@@ -7,7 +7,7 @@
     <img src="https://img.shields.io/badge/Dependencies-Zero%20(stdlib%20only)-0b1218?style=flat-square&labelColor=101a22&color=58f777" alt="Zero Dependencies">
     <img src="https://img.shields.io/badge/Platform-Windows%20%2B%20Android-0b1218?style=flat-square&labelColor=101a22&color=2b3842" alt="Windows + Android">
     <img src="https://img.shields.io/badge/MCP-Claude%20Code%20%2F%20Desktop-0b1218?style=flat-square&labelColor=101a22&color=58f777" alt="MCP Ready">
-    <img src="https://img.shields.io/badge/License-MIT-0b1218?style=flat-square&labelColor=101a22&color=2b3842" alt="MIT License">
+    <img src="https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-0b1218?style=flat-square&labelColor=101a22&color=2b3842" alt="CC BY-NC-SA 4.0 License">
     <a href="https://ko-fi.com/rimjobs"><img src="https://img.shields.io/badge/Support-Ko--fi-0b1218?style=flat-square&logo=ko-fi&logoColor=58f777&labelColor=101a22&color=2b3842" alt="Support on Ko-fi"></a>
   </p>
 </div>
@@ -128,6 +128,7 @@ notes/
     _ocr/, _pdf/              cropped OCR images, PDF parts
   .trash/                     deleted notes, purged after 30 days
   .folders.json               empty folders made with New folder
+  .trash-clock.json           when the trash was last checked
 tls/                          HTTPS certificate and keys (never commit)
 ```
 
@@ -159,6 +160,6 @@ Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch
 
 ## License
 
-[MIT](LICENSE). Provided as is, with no warranty; back up your notes and check AI transcriptions. Use on trusted Wi-Fi, or set a passcode. Android and Chrome are trademarks of Google LLC; Windows of Microsoft; iPhone and iPad of Apple; Firefox of Mozilla; Samsung Internet of Samsung; Claude of Anthropic. FauxNotes is not affiliated with any of them.
+[CC BY-NC-SA 4.0](LICENSE) © 2026 fugnsig: free to share and adapt for non-commercial use, with credit, and adaptations stay under the same licence. No selling. Versions before 1.2.1 remain MIT. Provided as is, with no warranty; back up your notes and check AI transcriptions. Use on trusted Wi-Fi, or set a passcode. Android and Chrome are trademarks of Google LLC; Windows of Microsoft; iPhone and iPad of Apple; Firefox of Mozilla; Samsung Internet of Samsung; Claude of Anthropic. FauxNotes is not affiliated with any of them.
 
 Like it? [Support on Ko-fi](https://ko-fi.com/rimjobs).

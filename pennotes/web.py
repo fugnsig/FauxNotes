@@ -739,7 +739,11 @@ class Handler(BaseHTTPRequestHandler):
         if method in ("GET", "HEAD") and path in self.server.static_index:
             file = self.server.static_index[path]
             extra = {"Service-Worker-Allowed": "/"} if path == "/sw.js" else None
-            self._send(HTTPStatus.OK, file.read_bytes(), CONTENT_TYPES[file.suffix], extra)
+            body = file.read_bytes()
+            if file.suffix == ".html":
+                # Stamped when served, so a device shows the version of the page it actually has.
+                body = body.replace(b"__FAUXNOTES_VERSION__", __version__.encode())
+            self._send(HTTPStatus.OK, body, CONTENT_TYPES[file.suffix], extra)
             return
 
         if path == "/api/health" and method in ("GET", "HEAD"):
@@ -818,6 +822,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, store.trash_info())
                 return
             if method == "DELETE":
+                # Erasing for good is for the PC itself, not any device on the Wi-Fi.
+                if not self._from_this_pc():
+                    raise HttpError(HTTPStatus.FORBIDDEN, "empty the trash on the PC itself")
                 self._json(HTTPStatus.OK, store.empty_trash())
                 return
             raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")

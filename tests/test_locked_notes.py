@@ -101,3 +101,11 @@ def test_wrong_pins_lock_out_guessing(client: Client, server: PenNotesServer, sa
     assert client.request("POST", "/api/locked/unlock", {"pin": "1234"})[0] == 429
     server._note_pin_blocked_until = 0.0
     assert client.request("POST", "/api/locked/unlock", {"pin": "1234"})[0] == 200
+
+
+def test_pages_show_this_version(client: Client) -> None:
+    from pennotes import __version__
+
+    _, _, body = client.request("GET", "/")
+    assert f"v{__version__}".encode() in body
+    assert b"__FAUXNOTES_VERSION__" not in body
