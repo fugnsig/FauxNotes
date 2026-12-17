@@ -27,7 +27,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 ## Features
 
 - **Low-latency pen** with pressure, highlighter, colour wheel, eraser, lasso, shape snapping and pinch zoom
-- **Ballpoint ink**: presses darker, not blobby, and lightens on quick strokes. Settings → Pen pressure → **Calibrate** teaches it your stylus's light and firm touch
+- **Ballpoint ink**: presses darker, not blobby, and lightens on quick strokes. Settings → Pen pressure → **Calibrate** teaches it your stylus's light and firm touch, per device
 - **Live sync** between tablet and PC as you draw, with automatic merging
 - **Works offline**: write away from home, it syncs when you're back
 - **Share** a note as a PDF to email, WhatsApp, Messages, Drive and more
@@ -103,6 +103,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 
 - Hold still at the end of a stroke to snap it to a line, circle or rectangle.
 - The **hand** button: tap to write with your finger (using the pen switches back), tap again to lock pen only.
+- The **Clear page** button, next to Undo and Redo, wipes the page after asking; Undo brings it back.
 
 ## Troubleshooting
 
@@ -113,6 +114,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | Port in use | Pick another port in Settings. |
 | Can't change port: notes queued | Let the **Queued** notes sync first. |
 | My finger doesn't write | A pen was used, so fingers scroll. Tap the **hand** button. |
+| Ink too faint or too dark | Settings → Pen pressure → **Calibrate** on that device, or **Reset** it. |
 | Forgot the PIN for locked notes | On the PC: Settings → Locked notes → **Reset PIN**. Notes stay locked; the next one you open asks for a new PIN. |
 | Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |
 | "Changed on another device" | Choose **Load the latest** or **Keep my version**. |
