@@ -1,7 +1,7 @@
 <div align="center">
   <img src="static/icon.png" width="160" height="160" alt="FauxNotes icon">
   <h1>FauxNotes</h1>
-  <p><strong>Handwritten notes on your tablet, saved straight to your Windows PC, and readable by AI through MCP.</strong></p>
+  <p><strong>Handwritten notes on your device, saved straight to your Windows PC, and readable by AI through MCP.</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Python-3.10%2B-0b1218?style=flat-square&logo=python&logoColor=58f777&labelColor=101a22" alt="Python 3.10+">
     <img src="https://img.shields.io/badge/Dependencies-Zero%20(stdlib%20only)-0b1218?style=flat-square&labelColor=101a22&color=58f777" alt="Zero Dependencies">

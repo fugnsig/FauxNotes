@@ -1,7 +1,7 @@
 [project]
 name = "fauxnotes"
 version = "1.0.0"
-description = "Handwritten notes on a tablet, readable by AI on your PC through MCP."
+description = "Handwritten notes on any device, readable by AI on your PC through MCP."
 requires-python = ">=3.10"
 dependencies = []  # the app itself uses only the Python standard library
 
