@@ -85,7 +85,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | **Delete** | Delete lasso selection |
 | **Esc** | Close menu or clear selection |
 
-Hold still at the end of a stroke to snap it to a line, circle or rectangle. **Finger or pen:** fingers write until you use a pen; then fingers scroll. Tap the **hand** button to write with your finger again, or tap it to lock pen only (kept after a reload).
+Hold still at the end of a stroke to snap it to a line, circle or rectangle. **Finger or pen:** fingers write until you use a pen; then fingers scroll. Tap the **hand** button to write with your finger; picking up the pen switches back. Tap it again to lock pen only (kept after a reload).
 
 ## Troubleshooting
 

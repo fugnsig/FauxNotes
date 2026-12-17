@@ -82,7 +82,6 @@ const state = {
   pendingSync: 0,
   devMode: false,
   penAuto: false,
-  penAutoDismissed: false,
   folderDialog: "move",
   syncingOffline: false,
   offlinePollTimer: null,
@@ -1107,12 +1106,18 @@ function touchDistance() {
 /** Pen hover or contact. Hover only cancels a palm pan; contact also ends a pinch, so a pen held while pinching doesn't interrupt it. */
 function notePenActivity(contact = true) {
   state.lastPenAt = Date.now();
+  // Any pen touch or hover switches to pen mode, even straight after choosing finger writing.
+  if (!penMode()) {
+    state.penAuto = true;
+    updateUi();
+    toast("Pen detected: fingers now scroll. Tap the hand button to write with your finger.");
+  }
   if (state.pan) state.pan = null;
   if (contact) endPinch();
 }
 
-// Pen mode: fingers scroll instead of writing. Like Apple Notes and Samsung Notes, using a pen
-// turns it on and it stays on until the hand button turns it off; the hand button can also lock it.
+// Pen mode: fingers scroll instead of writing. Using a pen (touch or hover) always turns it on;
+// the hand button turns it off until the pen is used again, or locks it on.
 // Only the lock is saved: after a reload, fingers write until a pen is used again.
 function penMode() {
   return state.penOnly || state.penAuto;
@@ -1205,11 +1210,6 @@ function onPointerDown(e) {
     if (policy === "gesture") return; // pen nearby: one finger neither draws nor scrolls
   }
   if (state.activePointer !== null) return;
-  if (e.pointerType === "pen" && !penMode() && !state.penAutoDismissed) {
-    state.penAuto = true;
-    updateUi();
-    toast("Pen detected: fingers now scroll. Tap the hand button to write with your finger.");
-  }
   if (e.pointerType === "touch" && penMode()) {
     // Fingers scroll the page ourselves (with a deadzone so resting touches don't jiggle).
     if (!state.pan) {
@@ -3179,11 +3179,10 @@ function wire() {
   });
   $("#pen-only").addEventListener("click", () => {
     if (penMode()) {
-      // Off means fingers write, and the pen must not switch it back on this visit.
+      // Fingers write until the pen is used again, which switches pen mode back on.
       state.penOnly = false;
       state.penAuto = false;
-      state.penAutoDismissed = true;
-      toast("Fingers write.");
+      toast("Fingers write. Using the pen switches back to pen mode.");
     } else {
       state.penOnly = true;
       toast("Pen only locked: fingers scroll.");
