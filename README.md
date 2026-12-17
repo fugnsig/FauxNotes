@@ -14,7 +14,7 @@
 
 ---
 
-No cloud, no app to install. A small Python server runs in your Windows tray; your tablet opens FauxNotes in its browser over home Wi-Fi.
+No cloud, no app to install. A small Python server runs in your Windows tray; your tablet or phone opens FauxNotes in its browser over home Wi-Fi.
 
 ```text
   Tablet (Browser)  ──Wi-Fi──►  FauxNotes on your PC  ──►  notes/ folder  ◄──  mcp_server.py  ◄──  Claude
@@ -30,20 +30,22 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Live sync** between tablet and PC as you draw, with automatic merging
 - **Works offline**: write away from home, it syncs when you're back
 - **Share** a note as a PDF to email, WhatsApp, Messages, Drive and more
-- **Paper**: lined, grid, dotted or blank, in any colour from the colour wheel
+- **Paper**: lined, grid, dotted or blank, portrait or landscape, in any colour from the colour wheel
 - **Folders inside folders**: **+ New folder** in the library, or ⋯ → Move to folder… (e.g. `Work/Projects`); plus pins and search
-- **Palm rejection** for active pens, passive styluses and fingers
+- **Finger or pen**: write with either; picking up a stylus switches to pen mode, with palm rejection
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
 - **Zero dependencies**: Python standard library only
 
 ## Quick Start
 
-1. Put this folder somewhere permanent and double-click **`Setup.bat`**. It checks for Python 3.10+, adds a Desktop shortcut, and offers auto-start and a firewall rule.
+1. Download **FauxNotes-x.y.z-portable.zip** from the [latest release](https://github.com/fugnsig/FauxNotes/releases/latest), extract it somewhere permanent, and double-click **`Setup.bat`**. It checks for Python 3.10+, adds a Desktop shortcut, and offers auto-start and a firewall rule.
 2. On the PC, click **Connect device** and scan the QR code with your tablet or phone (same Wi-Fi). Or type `http://notes.local:8008`.
 3. Optional: tap **Add to Home screen** on the tablet so it opens like an app.
 
 Port, address and passcode live in **Settings** (gear icon, or tray icon → Settings).
+
+**Upgrading:** quit FauxNotes, replace the program files, and keep `notes`, `settings.json` and `tls` (so tablets keep their sharing setup).
 
 ## Sharing
 
@@ -85,7 +87,8 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | **Delete** | Delete lasso selection |
 | **Esc** | Close menu or clear selection |
 
-Hold still at the end of a stroke to snap it to a line, circle or rectangle. **Finger or pen:** fingers write until you use a pen; then fingers scroll. Tap the **hand** button to write with your finger; picking up the pen switches back. Tap it again to lock pen only (kept after a reload).
+- Hold still at the end of a stroke to snap it to a line, circle or rectangle.
+- The **hand** button: tap to write with your finger (using the pen switches back), tap again to lock pen only.
 
 ## Troubleshooting
 
@@ -95,6 +98,7 @@ Hold still at the end of a stroke to snap it to a line, circle or rectangle. **F
 | `notes.local` doesn't work | Scan the QR code or use the backup IP address under it. |
 | Port in use | Pick another port in Settings. |
 | Can't change port: notes queued | Let the **Queued** notes sync first. |
+| My finger doesn't write | A pen was used, so fingers scroll. Tap the **hand** button. |
 | Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |
 | "Changed on another device" | Choose **Load the latest** or **Keep my version**. |
 | Anything else odd | Turn on **Developer mode** in Settings and check `logs\fauxnotes.log` on the PC. |
