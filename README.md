@@ -46,17 +46,17 @@ Port, address and passcode live in **Settings** (gear icon, or tray icon → Set
 
 ## Sharing
 
-**⋯ → Share…** sends the note's PDF through your device's share sheet.
+**⋯ → Share…** sends the note's PDF to email, WhatsApp, Drive and more. Use **Chrome** or **Samsung Internet** on the tablet; Firefox can't share files, so there Share downloads the PDF.
 
-Browsers only allow sharing on a secure (HTTPS) page, so each tablet needs a one-time setup. Share walks you through it:
+Sharing needs a secure page, so each tablet needs a one-time setup. Share walks you through it:
 
 1. Download the certificate.
-2. Install it (iPhone/iPad: Settings → Profile Downloaded, then trust it under About → Certificate Trust Settings. Android: Settings → Security → Install a certificate → CA certificate).
-3. Tap **Open secure version**.
+2. Install it. **Android:** Settings → Security → Install a certificate → CA certificate. **iPhone/iPad:** Settings → Profile Downloaded, then turn it on in About → Certificate Trust Settings.
+3. Tap **Open secure version**. From then on the tablet switches by itself.
 
-After that the tablet switches to the secure address automatically. Without it, everything still works over plain http, and Share downloads the PDF instead. The certificate only covers local names and home-network addresses, so it can't be used for other web sites. The PC itself (`localhost`) needs no setup.
-
-Use **Chrome** or **Samsung Internet** on the tablet for sharing. Firefox for Android ignores certificates installed in Android settings and can't share files, so there Share just downloads the PDF.
+- Skip the setup and Share simply downloads the PDF.
+- The certificate only works for FauxNotes on your home network, never for other sites.
+- The PC itself needs no setup.
 
 ## Connect Claude (MCP)
 
@@ -94,7 +94,7 @@ Hold still at the end of a stroke to snap it to a line, circle or rectangle. The
 | `notes.local` doesn't work | Scan the QR code or use the backup IP address under it. |
 | Port in use | Pick another port in Settings. |
 | Can't change port: notes queued | Let the **Queued** notes sync first. |
-| Share only downloads the PDF | Do the one-time [sharing setup](#sharing). |
+| Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |
 | "Changed on another device" | Choose **Load the latest** or **Keep my version**. |
 | Anything else odd | Turn on **Developer mode** in Settings and check `logs\fauxnotes.log` on the PC. |
 
