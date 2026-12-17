@@ -103,3 +103,16 @@ def test_landscape_persists_and_old_clients_keep_it(tmp_path: Path) -> None:
     assert store.save(nid, parse_save_payload({"pages": [{"strokes": []}]}))["landscape"] is True
     with pytest.raises(ValidationError):
         parse_save_payload({"pages": [{"strokes": []}], "landscape": "yes"})
+
+
+def test_paper_colour_persists_and_old_clients_keep_it(tmp_path: Path) -> None:
+    store = NoteStore(tmp_path)
+    nid = store.create("Tinted")["id"]
+    assert store.get_meta(nid)["paper"] == "#ffffff"
+    assert store.save(nid, parse_save_payload({"pages": [{"strokes": []}], "paper": "#FBF5E6"}))["paper"] == "#fbf5e6"
+    # A save without the field (older client) keeps the colour.
+    assert store.save(nid, parse_save_payload({"pages": [{"strokes": []}]}))["paper"] == "#fbf5e6"
+    assert store.get_meta(nid)["paper"] == "#fbf5e6"
+    for bad in ("black", 3, "", "#fff", "#gggggg", "#ffffff;"):
+        with pytest.raises(ValidationError):
+            parse_save_payload({"pages": [{"strokes": []}], "paper": bad})

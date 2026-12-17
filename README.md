@@ -1,7 +1,7 @@
 <div align="center">
   <img src="static/icon.png" width="160" height="160" alt="FauxNotes icon">
   <h1>FauxNotes</h1>
-  <p><strong>Handwritten notes on your Android tablet, saved straight to your Windows PC, and readable by AI through MCP.</strong></p>
+  <p><strong>Handwritten notes on your tablet, saved straight to your Windows PC, and readable by AI through MCP.</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Python-3.10%2B-0b1218?style=flat-square&logo=python&logoColor=58f777&labelColor=101a22" alt="Python 3.10+">
     <img src="https://img.shields.io/badge/Dependencies-Zero%20(stdlib%20only)-0b1218?style=flat-square&labelColor=101a22&color=58f777" alt="Zero Dependencies">
@@ -30,6 +30,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Live sync** between tablet and PC as you draw, with automatic merging
 - **Works offline**: write away from home, it syncs when you're back
 - **Share** a note as a PDF to email, WhatsApp, Messages, Drive and more
+- **Paper**: lined, grid, dotted or blank, in any colour from the colour wheel
 - **Notebooks, pins and search**
 - **Palm rejection** for active pens, passive styluses and fingers
 - **Claude reads your notes** through MCP, with OCR-ready page images
@@ -39,7 +40,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 ## Quick Start
 
 1. Put this folder somewhere permanent and double-click **`Setup.bat`**. It checks for Python 3.10+, adds a Desktop shortcut, and offers auto-start and a firewall rule.
-2. On the PC, click **Connect tablet** and scan the QR code with your tablet (same Wi-Fi). Or type `http://notes.local:8008`.
+2. On the PC, click **Connect device** and scan the QR code with your tablet or phone (same Wi-Fi). Or type `http://notes.local:8008`.
 3. Optional: tap **Add to Home screen** on the tablet so it opens like an app.
 
 Port, address and passcode live in **Settings** (gear icon, or tray icon → Settings).
@@ -142,6 +143,6 @@ Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch
 
 ## License
 
-[MIT](LICENSE). Provided as is, with no warranty; back up your notes and check AI transcriptions. Use on trusted Wi-Fi, or set a passcode. Android and Chrome are trademarks of Google LLC, Windows of Microsoft, Claude of Anthropic; FauxNotes is not affiliated with any of them.
+[MIT](LICENSE). Provided as is, with no warranty; back up your notes and check AI transcriptions. Use on trusted Wi-Fi, or set a passcode. Android and Chrome are trademarks of Google LLC; Windows of Microsoft; iPhone and iPad of Apple; Firefox of Mozilla; Samsung Internet of Samsung; Claude of Anthropic. FauxNotes is not affiliated with any of them.
 
 Like it? [Support on Ko-fi](https://ko-fi.com/rimjobs).

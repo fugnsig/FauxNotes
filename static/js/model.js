@@ -1,18 +1,19 @@
 // The note being edited: pages of strokes, undo/redo, and which pages
 // changed since the last save. No DOM access, so it can be tested in Node.
 
-import { cleanStroke, makeStrokeId, splitStrokeByCircle, strokeBounds, strokeHitsCircle, translateStroke, BACKGROUNDS } from "./ink.js";
+import { cleanStroke, makeStrokeId, splitStrokeByCircle, strokeBounds, strokeHitsCircle, translateStroke, BACKGROUNDS, normalizeHex } from "./ink.js";
 
 export const MAX_PAGES = 300;
 export const MAX_STROKES_PER_PAGE = 20000;
 const MAX_HISTORY = 200;
 
 export class NoteModel {
-  constructor({ id, title = "", background = "lined", landscape = false, folder = "", pinned = false, revision = 0, pages = [] } = {}) {
+  constructor({ id, title = "", background = "lined", landscape = false, paper = "#ffffff", folder = "", pinned = false, revision = 0, pages = [] } = {}) {
     this.id = id;
     this.title = title;
     this.background = BACKGROUNDS.includes(background) ? background : "lined";
     this.landscape = landscape === true;
+    this.paper = normalizeHex(paper) || "#ffffff";
     this.folder = typeof folder === "string" ? folder.slice(0, 60) : "";
     this.pinned = Boolean(pinned);
     this.revision = revision;
@@ -215,8 +216,14 @@ export class NoteModel {
     this._check(i);
     const h = this.history[i];
     if (!h.undo.length) return false;
-    const prev = this.pages[i].strokes;
     const next = h.undo.pop();
+    if (!Array.isArray(next)) {
+      h.redo.push({ paper: this.paper });
+      this.paper = next.paper;
+      this._allPagesChanged();
+      return true;
+    }
+    const prev = this.pages[i].strokes;
     h.redo.push(prev);
     this.pages[i].strokes = next;
     this._trackDiffIds(prev, next);
@@ -228,8 +235,14 @@ export class NoteModel {
     this._check(i);
     const h = this.history[i];
     if (!h.redo.length) return false;
-    const prev = this.pages[i].strokes;
     const next = h.redo.pop();
+    if (!Array.isArray(next)) {
+      h.undo.push({ paper: this.paper });
+      this.paper = next.paper;
+      this._allPagesChanged();
+      return true;
+    }
+    const prev = this.pages[i].strokes;
     h.undo.push(prev);
     this.pages[i].strokes = next;
     this._trackDiffIds(prev, next);
@@ -404,6 +417,22 @@ export class NoteModel {
     this._allPagesChanged();
   }
 
+  /** Change the paper colour; with page index `i`, Undo on that page brings the old colour back. */
+  setPaper(hex, i) {
+    const paper = normalizeHex(hex);
+    if (!paper || paper === this.paper) return;
+    if (Number.isInteger(i)) {
+      this._check(i);
+      // Paper changes share the page's undo list with stroke snapshots (arrays).
+      const h = this.history[i];
+      h.undo.push({ paper: this.paper });
+      if (h.undo.length > MAX_HISTORY) h.undo.shift();
+      h.redo.length = 0;
+    }
+    this.paper = paper;
+    this._allPagesChanged();
+  }
+
   /** Switch the whole note between portrait and landscape; ink keeps its coordinates. */
   setLandscape(on) {
     if (Boolean(on) === this.landscape) return;
@@ -430,6 +459,7 @@ export class NoteModel {
       title: this.title,
       background: this.background,
       landscape: this.landscape,
+      paper: this.paper,
       folder: this.folder,
       pinned: this.pinned,
       revision: this.revision,
@@ -486,7 +516,7 @@ export class NoteModel {
    * Merge a remote note snapshot in-place, preserving local undo history and
    * combining concurrent stroke edits by stroke ID without conflict banners.
    */
-  mergeRemote({ title, background, landscape, folder, pinned, revision, pages } = {}) {
+  mergeRemote({ title, background, landscape, paper, folder, pinned, revision, pages } = {}) {
     const remotePages = (Array.isArray(pages) && pages.length ? pages : [{ strokes: [] }]).map((p) =>
       Array.isArray(p?.strokes) ? p.strokes.filter(isUsableStroke) : [],
     );
@@ -497,6 +527,7 @@ export class NoteModel {
       if (typeof title === "string") this.title = title;
       if (BACKGROUNDS.includes(background)) this.background = background;
       if (typeof landscape === "boolean") this.landscape = landscape;
+      if (normalizeHex(paper)) this.paper = normalizeHex(paper);
       if (typeof folder === "string") this.folder = folder.slice(0, 60);
       if (typeof pinned === "boolean") this.pinned = pinned;
     }
@@ -613,6 +644,7 @@ export function modelFromDraft(rec) {
     title: meta.title === "Untitled note" ? "" : meta.title || "",
     background: meta.background || "lined",
     landscape: meta.landscape === true,
+    paper: meta.paper || "#ffffff",
     folder: meta.folder || "",
     pinned: Boolean(meta.pinned),
     revision: meta.revision || 0,

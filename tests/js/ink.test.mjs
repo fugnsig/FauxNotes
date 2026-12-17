@@ -99,6 +99,17 @@ test("every background renders", () => {
   }
 });
 
+test("paper colour fills the page; unknown colours fall back to white", () => {
+  const pixel = (paper) => {
+    const c = createCanvas(40, 40);
+    drawPage(c.getContext("2d"), { strokes: [] }, "blank", 40, 40, paper);
+    return [...c.getContext("2d").getImageData(5, 5, 1, 1).data.slice(0, 3)];
+  };
+  assert.deepEqual(pixel("#fbf5e6"), [0xfb, 0xf5, 0xe6]);
+  assert.deepEqual(pixel("nonsense"), [255, 255, 255]);
+  assert.deepEqual(pixel(undefined), [255, 255, 255]);
+});
+
 test("pinchFrame keeps the pinched spot under the fingers and clamps zoom", () => {
   const r = rng(7);
   for (let i = 0; i < 2000; i++) {

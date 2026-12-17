@@ -812,3 +812,43 @@ test("landscape toggle marks every page for re-render and round-trips", () => {
   other.mergeRemote({ landscape: true, pages: [{ strokes: [] }] });
   assert.equal(other.landscape, true);
 });
+
+test("paper colour marks every page for re-render, round-trips and ignores invalid colours", () => {
+  const m = new NoteModel({ id: "a", pages: [{ strokes: [] }, { strokes: [] }] });
+  assert.equal(m.paper, "#ffffff");
+  m.setPaper("black");
+  assert.equal(m.paper, "#ffffff");
+  assert.equal(m.dirtyPages.size, 0);
+  m.setPaper("#FBF5E6");
+  assert.deepEqual([...m.dirtyPages].sort(), [0, 1]);
+  assert.equal(m.toPayload().paper, "#fbf5e6");
+  assert.equal(NoteModel.fromBackup(m.toBackup()).paper, "#fbf5e6");
+  assert.equal(new NoteModel({ id: "b", paper: "nonsense" }).paper, "#ffffff");
+  const other = new NoteModel({ id: "a" });
+  other.mergeRemote({ paper: "#e6f0fb", pages: [{ strokes: [] }] });
+  assert.equal(other.paper, "#e6f0fb");
+  other.mergeRemote({ paper: "nonsense", pages: [{ strokes: [] }] });
+  assert.equal(other.paper, "#e6f0fb");
+});
+
+test("paper colour changes undo and redo in order with strokes", () => {
+  const m = new NoteModel({ id: "a", pages: [{ strokes: [] }] });
+  m.addStroke(0, S());
+  m.setPaper("#fbf5e6", 0);
+  m.addStroke(0, S(100));
+  assert.ok(m.undo(0));
+  assert.equal(m.pages[0].strokes.length, 1);
+  assert.equal(m.paper, "#fbf5e6");
+  assert.ok(m.undo(0));
+  assert.equal(m.paper, "#ffffff");
+  assert.equal(m.pages[0].strokes.length, 1);
+  assert.ok(m.redo(0));
+  assert.equal(m.paper, "#fbf5e6");
+  assert.ok(m.redo(0));
+  assert.equal(m.pages[0].strokes.length, 2);
+  // Without a page index (remote merge, restore) there is no undo step.
+  m.setPaper("#e6f0fb");
+  assert.ok(m.undo(0));
+  assert.equal(m.pages[0].strokes.length, 1);
+  assert.equal(m.paper, "#e6f0fb");
+});

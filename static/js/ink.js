@@ -106,8 +106,8 @@ export function drawStroke(ctx, stroke) {
   for (let i = 0; i < segmentCount(n); i++) drawSegment(ctx, stroke, i, true);
 }
 
-export function drawBackground(ctx, kind, w = PAGE_W, h = PAGE_H) {
-  ctx.fillStyle = "#ffffff";
+export function drawBackground(ctx, kind, w = PAGE_W, h = PAGE_H, paper = "#ffffff") {
+  ctx.fillStyle = normalizeHex(paper) || "#ffffff";
   ctx.fillRect(0, 0, w, h);
   if (kind === "lined") {
     ctx.strokeStyle = RULE_COLOR;
@@ -151,8 +151,8 @@ export function pageSize(landscape) {
   return landscape ? [PAGE_H, PAGE_W] : [PAGE_W, PAGE_H];
 }
 
-export function drawPage(ctx, page, background, w = PAGE_W, h = PAGE_H) {
-  drawBackground(ctx, background, w, h);
+export function drawPage(ctx, page, background, w = PAGE_W, h = PAGE_H, paper = "#ffffff") {
+  drawBackground(ctx, background, w, h, paper);
   prepare(ctx);
   for (const s of page.strokes) drawStroke(ctx, s);
 }

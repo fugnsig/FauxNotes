@@ -567,7 +567,7 @@ def run_gui(port: int, mdns_name: str, notes_dir: str | None, auto_open: bool, s
     tip_text = (
         "Minimising or closing this window keeps FauxNotes running in your system tray."
         if tray_active
-        else "Tip: Click 'Connect tablet' in the browser for a QR code you can scan."
+        else "Tip: Click 'Connect device' in the browser for a QR code you can scan."
     )
     tk.Label(outer, text=tip_text, bg=BG, fg=TEXT_3, font=("Segoe UI", 9)).pack(anchor="w", pady=(6, 12))
 

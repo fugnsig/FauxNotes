@@ -582,3 +582,6 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Paper colour: a square swatch so it reads as the page, not an ink colour. */
+.paper-btn span { border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25); }

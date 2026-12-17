@@ -350,6 +350,7 @@ export class OfflineVault {
       page_count: payload.pages.length,
       background: payload.background,
       landscape: Boolean(payload.landscape),
+      paper: payload.paper || "#ffffff",
       folder: payload.folder || "",
       pinned: Boolean(payload.pinned),
       offline_pending: Boolean(dirty || isLocalOnly),

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from .pdf import build_pdf
-from .validation import PAGE_H, PAGE_W, SavePayload, clean_folder, clean_title
+from .validation import PAGE_H, PAGE_W, SavePayload, ValidationError, clean_folder, clean_paper, clean_title
 
 FORMAT_VERSION = 1
 # Note ids are always the form this app creates, e.g. 2026-12-15-164233-ab12.
@@ -79,6 +79,13 @@ def now_iso() -> str:
 
 def png_name(index: int) -> str:
     return f"page-{index + 1:02d}.png"
+
+
+def _stored_paper(value: Any) -> str:
+    try:
+        return clean_paper(value)
+    except ValidationError:
+        return "#ffffff"
 
 
 def page_size(landscape: bool) -> dict[str, int]:
@@ -232,6 +239,7 @@ class NoteStore:
         folder: str = "",
         pinned: bool = False,
         landscape: bool = False,
+        paper: str = "#ffffff",
         recovered: bool = False,
     ) -> dict[str, Any]:
         meta: dict[str, Any] = {
@@ -246,6 +254,7 @@ class NoteStore:
             "folder": folder,
             "pinned": pinned,
             "landscape": landscape,
+            "paper": paper,
             "page_size": page_size(landscape),
             "pages": [{"number": i + 1, "image": png_name(i)} for i in range(page_count)],
         }
@@ -277,6 +286,7 @@ class NoteStore:
             folder=clean_folder(nb) if isinstance(nb, str) else "",
             pinned=bool(pinned) if isinstance(pinned, bool) else False,
             landscape=raw.get("landscape") is True,
+            paper=_stored_paper(raw.get("paper")),
         )
 
     def get_meta(self, note_id: str) -> dict[str, Any]:
@@ -384,6 +394,7 @@ class NoteStore:
                 folder=clean_folder(folder) if folder is not None else str(meta.get("folder", "")),
                 pinned=bool(pinned) if pinned is not None else bool(meta.get("pinned", False)),
                 landscape=meta["landscape"],
+                paper=meta["paper"],
             )
             atomic_write_json(note_dir / "note.json", new_meta)
         return self.get_meta(note_id)
@@ -445,6 +456,7 @@ class NoteStore:
                 folder=payload.folder if payload.folder is not None else str(meta.get("folder", "")),
                 pinned=payload.pinned if payload.pinned is not None else bool(meta.get("pinned", False)),
                 landscape=landscape,
+                paper=payload.paper if payload.paper is not None else meta["paper"],
             )
             atomic_write_json(folder / "note.json", new_meta)
             # Removed pages go last, so a crash never leaves note.json

@@ -65,7 +65,7 @@
         <input id="search" type="search" placeholder="Search notes" autocomplete="off" aria-label="Search notes">
       </label>
       <button id="connect-btn" class="btn" type="button" title="Open on your tablet or phone">
-        <svg class="icon"><use href="#i-tablet"/></svg><span>Connect tablet</span>
+        <svg class="icon"><use href="#i-tablet"/></svg><span>Connect device</span>
       </button>
       <button id="settings-btn" class="icon-btn" type="button" title="Address & port settings" aria-label="Settings">
         <svg class="icon"><use href="#i-settings"/></svg>
@@ -95,7 +95,7 @@
         <p>Start a note and write with your pen. It saves to your PC as you go.</p>
         <div class="state-actions">
           <button id="empty-new" class="btn btn-primary" type="button"><svg class="icon"><use href="#i-plus"/></svg><span>New note</span></button>
-          <button id="empty-connect" class="btn" type="button"><svg class="icon"><use href="#i-tablet"/></svg><span>Connect tablet</span></button>
+          <button id="empty-connect" class="btn" type="button"><svg class="icon"><use href="#i-tablet"/></svg><span>Connect device</span></button>
         </div>
       </div>
       <p id="no-results" class="muted center" hidden>No notes match your search.</p>
@@ -167,6 +167,7 @@
             <option value="blank">Blank</option>
           </select>
         </label>
+        <button id="paper-btn" class="swatch paper-btn" type="button" title="Paper colour" aria-label="Paper colour"><span></span></button>
       </div>
       <div class="divider"></div>
       <div class="tool-group">
@@ -373,6 +374,11 @@
         <span id="color-preview" class="color-preview"></span>
         <input id="color-hex" type="text" maxlength="7" value="#111827" placeholder="#rrggbb" aria-label="Hex colour code" autocomplete="off" spellcheck="false">
         <button id="color-save-swatch" class="btn btn-small" type="button" title="Save to your custom colours">+ Save</button>
+        <button id="color-white" class="btn btn-small" type="button" title="Plain white paper" hidden>White</button>
+      </div>
+      <div id="default-colors-block" class="saved-colors-block">
+        <div class="connect-label">Built-in colours (click to use, × to remove)</div>
+        <div id="default-colors-list" class="saved-colors-list"></div>
       </div>
       <div class="saved-colors-block">
         <div class="connect-label">Saved custom colours (click to use, × to remove)</div>

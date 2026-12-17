@@ -17,6 +17,7 @@ const HIGHLIGHT_COLORS = [
   ["#fff033", "Neon Yellow"], ["#58ff5e", "Neon Green"], ["#ff4fd8", "Neon Pink"],
   ["#38e8ff", "Neon Cyan"], ["#ff9b26", "Neon Orange"], ["#c06bff", "Neon Purple"],
 ];
+const DEFAULT_COLOR_HEXES = new Set([...COLORS, ...HIGHLIGHT_COLORS].map(([c]) => c));
 const MAX_SAVED_COLORS = 24;
 const TOOLBAR_SAVED_COLORS = 4;
 const SIZES = [[2.2, "Fine"], [3.6, "Medium"], [6, "Bold"]];
@@ -40,6 +41,7 @@ const state = {
   color: prefs.color,
   highlightColor: prefs.highlightColor,
   savedColors: prefs.savedColors,
+  hiddenDefaults: prefs.hiddenDefaults,
   paletteMode: "pen",
   size: prefs.size,
   penOnly: prefs.penOnly,
@@ -112,6 +114,7 @@ function loadPrefs() {
     color: COLORS[0][0],
     highlightColor: HIGHLIGHT_COLORS[0][0],
     savedColors: [],
+    hiddenDefaults: [],
     size: SIZES[1][0],
     penOnly: false,
     penOnlyAuto: true,
@@ -129,6 +132,7 @@ function loadPrefs() {
       color: typeof p.color === "string" && hexRe.test(p.color) ? p.color.toLowerCase() : d.color,
       highlightColor: typeof p.highlightColor === "string" && hexRe.test(p.highlightColor) ? p.highlightColor.toLowerCase() : d.highlightColor,
       savedColors: saved,
+      hiddenDefaults: Array.isArray(p.hiddenDefaults) ? p.hiddenDefaults.filter((c) => DEFAULT_COLOR_HEXES.has(c)) : [],
       size: SIZES.some(([s]) => s === p.size) ? p.size : d.size,
       penOnly: typeof p.penOnly === "boolean" ? p.penOnly : d.penOnly,
       penOnlyAuto: typeof p.penOnlyAuto === "boolean" ? p.penOnlyAuto : d.penOnlyAuto,
@@ -147,6 +151,7 @@ function savePrefs() {
       color: state.color,
       highlightColor: state.highlightColor,
       savedColors: state.savedColors,
+      hiddenDefaults: state.hiddenDefaults,
       size: state.size,
       penOnly: state.penOnly,
       penOnlyAuto: state.penOnlyAuto,
@@ -506,6 +511,7 @@ function serverFields(data) {
     title: data.note.title === "Untitled note" ? "" : data.note.title,
     background: data.note.background,
     landscape: data.note.landscape === true,
+    paper: data.note.paper || "#ffffff",
     folder: data.note.folder || "",
     pinned: Boolean(data.note.pinned),
     revision: data.note.revision,
@@ -580,6 +586,7 @@ async function openNote(id, seq = state.navSeq) {
   state.page = 0;
   $("#title").value = model.title;
   $("#background").value = model.background;
+  syncPaperButton();
   syncOrientationButton();
   document.title = `${model.title || "Untitled note"} · FauxNotes`;
   state.zoom = 1;
@@ -801,11 +808,11 @@ function renderFrame() {
     const preview = {
       strokes: page.strokes.map((s, idx) => (selSet.has(idx) ? translateStroke(s, sel.drag.dx, sel.drag.dy) : s)),
     };
-    drawPage(ctx, preview, state.model.background, ...pageDims());
+    drawPage(ctx, preview, state.model.background, ...pageDims(), state.model.paper);
   } else {
     if (state.committedDirty) {
       committedCtx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-      drawPage(committedCtx, page, state.model.background, ...pageDims());
+      drawPage(committedCtx, page, state.model.background, ...pageDims(), state.model.paper);
       state.committedDirty = false;
       state.drawnSegs = 0;
     }
@@ -904,6 +911,7 @@ function updateUi() {
   const m = state.model;
   if (!m) return;
   $("#page-label").textContent = `${state.page + 1} / ${m.pageCount}`;
+  syncPaperButton();
   $("#prev-page").disabled = state.page === 0;
   $("#next-page").disabled = state.page >= m.pageCount - 1;
   $("#undo").disabled = !m.canUndo(state.page);
@@ -1535,7 +1543,7 @@ function canvasToDataUrl(c, type, quality) {
   });
 }
 
-async function renderImages(page, background, landscape) {
+async function renderImages(page, background, landscape, paper) {
   const [w, h] = pageSize(landscape);
   if (renderCanvas.width !== w || renderCanvas.height !== h) {
     renderCanvas.width = w;
@@ -1543,7 +1551,7 @@ async function renderImages(page, background, landscape) {
   }
   const rctx = renderCanvas.getContext("2d", { alpha: false });
   rctx.setTransform(1, 0, 0, 1, 0, 0);
-  drawPage(rctx, page, background, w, h);
+  drawPage(rctx, page, background, w, h, paper);
   const [png, jpg] = await Promise.all([
     canvasToDataUrl(renderCanvas, "image/png"),
     canvasToDataUrl(renderCanvas, "image/jpeg", 0.88),
@@ -1564,7 +1572,7 @@ async function renderImages(page, background, landscape) {
 async function addPageImages(payload, indices) {
   payload.images = {};
   for (const i of indices) {
-    payload.images[String(i)] = await renderImages(payload.pages[i], payload.background, payload.landscape);
+    payload.images[String(i)] = await renderImages(payload.pages[i], payload.background, payload.landscape, payload.paper);
     if (indices.length > 1) await nextFrame();
   }
 }
@@ -1708,7 +1716,7 @@ function applyChosenColor(hex) {
 
 function renderColorSwatches(mode = state.tool === "highlighter" ? "highlighter" : "pen") {
   state.paletteMode = mode;
-  const list = mode === "highlighter" ? HIGHLIGHT_COLORS : COLORS;
+  const list = (mode === "highlighter" ? HIGHLIGHT_COLORS : COLORS).filter(([c]) => !state.hiddenDefaults.includes(c));
   const all = mode === "pen"
     ? [
         ...list,
@@ -1733,7 +1741,7 @@ function renderColorSwatches(mode = state.tool === "highlighter" ? "highlighter"
     "aria-label": "Custom colour picker",
     "aria-checked": "false",
   }, el("span"));
-  customBtn.addEventListener("click", openColorDialog);
+  customBtn.addEventListener("click", () => openColorDialog("ink"));
   nodes.push(customBtn);
   $("#colors").replaceChildren(...nodes);
 }
@@ -1821,6 +1829,49 @@ function syncColorDialogUi({ fromHexInput = false } = {}) {
   drawColorWheel();
 }
 
+// Built-in colours for the current pen or highlighter; × hides one, Restore brings them all back.
+function renderDefaultColorsInDialog() {
+  const all = state.paletteMode === "highlighter" ? HIGHLIGHT_COLORS : COLORS;
+  const shown = all.filter(([c]) => !state.hiddenDefaults.includes(c));
+  const changed = () => {
+    savePrefs();
+    renderDefaultColorsInDialog();
+    renderColorSwatches(state.paletteMode);
+    updateUi();
+  };
+  const nodes = shown.map(([hex, name]) => {
+    const pick = el("button", {
+      class: "saved-swatch-btn", type: "button", title: `Use ${name}`, "aria-label": `Use ${name}`,
+      onclick: () => {
+        Object.assign(pickerState, hexToHsv(hex));
+        syncColorDialogUi();
+      },
+    });
+    pick.style.background = hex;
+    const del = el("button", {
+      class: "saved-swatch-del", type: "button", title: `Remove ${name}`, "aria-label": `Remove ${name}`, text: "×",
+      onclick: (e) => {
+        e.stopPropagation();
+        state.hiddenDefaults = [...state.hiddenDefaults, hex];
+        changed();
+      },
+    });
+    return el("div", { class: "saved-swatch-wrap" }, pick, del);
+  });
+  if (shown.length < all.length) {
+    nodes.push(el("button", {
+      class: "btn btn-small", type: "button", text: "Restore",
+      title: "Bring back the removed built-in colours",
+      onclick: () => {
+        const mine = new Set(all.map(([c]) => c));
+        state.hiddenDefaults = state.hiddenDefaults.filter((c) => !mine.has(c));
+        changed();
+      },
+    }));
+  }
+  $("#default-colors-list").replaceChildren(...nodes);
+}
+
 function renderSavedColorsInDialog() {
   const list = $("#saved-colors-list");
   if (!list) return;
@@ -1884,13 +1935,33 @@ function pickFromWheelEvent(e) {
   syncColorDialogUi();
 }
 
-function openColorDialog() {
-  const active = state.tool === "highlighter" ? state.highlightColor : state.color;
+// The colour wheel serves the pens and the paper; this says which one "Use colour" applies to.
+let colorTarget = "ink";
+
+function syncPaperButton() {
+  $("#paper-btn").firstElementChild.style.background = state.model?.paper || "#ffffff";
+}
+
+function setPaperColor(hex) {
+  if (!state.model) return;
+  state.model.setPaper(hex, state.page);
+  redraw();
+  updateUi();
+  scheduleSave();
+}
+
+function openColorDialog(target = "ink") {
+  colorTarget = target;
+  $("#color-white").hidden = target !== "paper";
+  $("#default-colors-block").hidden = target === "paper";
+  if (target !== "paper") renderDefaultColorsInDialog();
+  const active = target === "paper" ? state.model?.paper || "#ffffff" : state.tool === "highlighter" ? state.highlightColor : state.color;
   const hsv = hexToHsv(active);
   pickerState.h = hsv.h;
   pickerState.s = hsv.s;
   pickerState.v = hsv.v;
-  $("#color-dialog-title").textContent = state.tool === "highlighter" ? "Custom highlighter colour" : "Custom pen colour";
+  $("#color-dialog-title").textContent =
+    target === "paper" ? "Paper colour" : state.tool === "highlighter" ? "Custom highlighter colour" : "Custom pen colour";
   renderSavedColorsInDialog();
   syncColorDialogUi();
   openDialog($("#color-dialog"));
@@ -2514,6 +2585,7 @@ async function autoMergeOnConflict(m) {
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
+    syncPaperButton();
     if (m.landscape !== wasLandscape) applyOrientation();
     $("#conflict").hidden = true;
     redraw();
@@ -2539,6 +2611,7 @@ async function syncCurrentNote(id) {
     state.page = Math.min(state.page, m.pageCount - 1);
     if (document.activeElement !== $("#title")) $("#title").value = m.title;
     $("#background").value = m.background;
+    syncPaperButton();
     if (m.landscape !== wasLandscape) applyOrientation();
     document.title = `${m.title || "Untitled note"} · FauxNotes`;
     $("#conflict").hidden = true;
@@ -2876,7 +2949,11 @@ function wire() {
   });
   $("#color-apply").addEventListener("click", () => {
     const hex = normalizeHex($("#color-hex").value) || hsvToHex(pickerState.h, pickerState.s, pickerState.v);
-    applyChosenColor(hex);
+    if (colorTarget === "paper") {
+      setPaperColor(hex);
+    } else {
+      applyChosenColor(hex);
+    }
   });
   $("#settings-pin-clear").addEventListener("click", () => {
     pinClearRequested = true;
@@ -2937,6 +3014,13 @@ function wire() {
     state.model.setLandscape(!state.model.landscape);
     applyOrientation();
     scheduleSave();
+  });
+  $("#color-white").addEventListener("click", () => {
+    setPaperColor("#ffffff");
+    closeDialog($("#color-dialog"));
+  });
+  $("#paper-btn").addEventListener("click", () => {
+    if (state.model) openColorDialog("paper");
   });
   $("#background").addEventListener("change", (e) => {
     if (!state.model) return;

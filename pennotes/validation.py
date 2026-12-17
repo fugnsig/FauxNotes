@@ -31,6 +31,7 @@ MAX_IMAGE_SIDE = 6000
 COORD_MARGIN = 2000.0
 MIN_SIZE, MAX_SIZE = 0.25, 96.0
 BACKGROUNDS = ("blank", "lined", "grid", "dotted")
+_PAPER_RE = re.compile(r"#[0-9a-fA-F]{6}")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 STROKE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
@@ -79,6 +80,14 @@ class SavePayload:
     folder: str | None = None
     pinned: bool | None = None
     landscape: bool | None = None
+    paper: str | None = None
+
+
+def clean_paper(value: Any) -> str:
+    """Paper colour as lowercase ``#rrggbb``."""
+    if not isinstance(value, str) or not _PAPER_RE.fullmatch(value):
+        raise ValidationError("paper colour must be #rrggbb")
+    return value.lower()
 
 
 def clean_title(value: Any) -> str:
@@ -319,6 +328,7 @@ def parse_save_payload(raw: Any) -> SavePayload:
         if not isinstance(raw["landscape"], bool):
             raise ValidationError("landscape must be true or false")
         landscape_val = raw["landscape"]
+    paper_val = clean_paper(raw["paper"]) if raw.get("paper") is not None else None
     return SavePayload(
         title=title,
         background=str(background),
@@ -329,4 +339,5 @@ def parse_save_payload(raw: Any) -> SavePayload:
         folder=folder_val,
         pinned=pinned_val,
         landscape=landscape_val,
+        paper=paper_val,
     )
