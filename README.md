@@ -36,6 +36,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Lock notes with a PIN**: blurred in the library, and the PC won't send them to any device without the PIN ([more](#locked-notes))
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
+- **Trash** keeps deleted notes for 30 days; only the PC can empty it early
 - **Zero dependencies**: Python standard library only
 
 ## Quick Start
@@ -45,6 +46,8 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 3. Optional: tap **Add to Home screen** on the tablet so it opens like an app.
 
 Port, address and passcode live in **Settings** (gear icon, or tray icon → Settings).
+
+The version each device is running shows next to **FauxNotes** in the top left.
 
 **Upgrading:** quit FauxNotes, replace the program files, and keep `notes`, `settings.json` and `tls` (so tablets keep their sharing setup).
 
@@ -112,6 +115,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | Forgot the PIN for locked notes | On the PC: Settings → Locked notes → **Reset PIN**. Notes stay locked; the next one you open asks for a new PIN. |
 | Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |
 | "Changed on another device" | Choose **Load the latest** or **Keep my version**. |
+| A device shows an older version | Reload the page on that device while on your home Wi-Fi (or close and reopen the Home screen app). |
 | Anything else odd | Turn on **Developer mode** in Settings and check `logs\fauxnotes.log` on the PC. |
 
 <details>
