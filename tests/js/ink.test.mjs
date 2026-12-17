@@ -206,3 +206,24 @@ test("pressure calibration stretches a stylus's own range", () => {
   assert.equal(pressureCalibration(light, light), null); // firm wasn't firmer
   assert.equal(pressureCalibration([], firm), null);
 });
+
+test("kept stroke outlines draw exactly like live ink, and never go stale", async () => {
+  const { Path2D } = await import("@napi-rs/canvas");
+  globalThis.Path2D = Path2D;
+  try {
+    const r = rng(9);
+    for (let trial = 0; trial < 20; trial++) {
+      const s = randomStroke(r, 2 + Math.floor(r() * 30));
+      const live = pixels((ctx) => { for (let i = 0; i < segmentCount(s.points.length); i++) drawSegment(ctx, s, i, true); });
+      assert.ok(pixels((ctx) => drawStroke(ctx, s)).equals(live), `first draw, trial ${trial}`);
+      assert.ok(pixels((ctx) => drawStroke(ctx, s)).equals(live), `from the kept outline, trial ${trial}`);
+      // Edited in place: must redraw from the new points, not the kept outline.
+      for (const pt of s.points) pt[0] += 40;
+      s.color = "#dc2626";
+      const moved = pixels((ctx) => { for (let i = 0; i < segmentCount(s.points.length); i++) drawSegment(ctx, s, i, true); });
+      assert.ok(pixels((ctx) => drawStroke(ctx, s)).equals(moved), `after an edit, trial ${trial}`);
+    }
+  } finally {
+    delete globalThis.Path2D;
+  }
+});

@@ -213,7 +213,8 @@ export function prepare(ctx, paper) {
   if (paper) ctx.inkPaper = normalizeHex(paper) || "#ffffff";
 }
 
-export function drawStroke(ctx, stroke) {
+/** Draw a whole stroke. `live`: it is still growing, so don't keep its outline. */
+export function drawStroke(ctx, stroke, live = false) {
   const n = stroke.points.length;
   if (n === 0) return;
   const alpha = Number.isFinite(stroke.alpha) ? Math.min(Math.max(stroke.alpha, 0.05), 1) : 1;
@@ -243,7 +244,56 @@ export function drawStroke(ctx, stroke) {
     ctx.restore();
     return;
   }
-  for (let i = 0; i < segmentCount(n); i++) drawSegment(ctx, stroke, i, true);
+  const ops = live ? null : outlineOps(ctx, stroke);
+  if (!ops) {
+    for (let i = 0; i < segmentCount(n); i++) drawSegment(ctx, stroke, i, true);
+    return;
+  }
+  for (const [isLine, style, width, path] of ops) {
+    if (isLine) {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      ctx.stroke(path);
+    } else {
+      ctx.fillStyle = style;
+      ctx.fill(path);
+    }
+  }
+}
+
+// A finished stroke's outline is worked out once and kept, so redraws (undo, zoom, page
+// turns, live updates) only fill ready-made shapes. It is recorded from drawSegment itself,
+// so the cached ink is exactly what was drawn live.
+const outlineCache = new WeakMap();
+
+function outlineOps(ctx, stroke) {
+  if (typeof Path2D === "undefined") return null;
+  const pts = stroke.points;
+  const n = pts.length;
+  const paper = ctx.inkPaper || "#ffffff";
+  // In-place edits (moving, recolouring) change one of these, so a stale outline is never used.
+  const key = `${n}|${pts[0]}|${pts[n >> 1]}|${pts[n - 1]}|${stroke.color}|${stroke.size}|${paper}`;
+  const hit = outlineCache.get(stroke);
+  if (hit && hit.points === pts && hit.key === key) return hit.ops;
+  const ops = [];
+  let path = null;
+  const rec = {
+    inkPaper: paper,
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    beginPath() { path = new Path2D(); },
+    moveTo(x, y) { path.moveTo(x, y); },
+    lineTo(x, y) { path.lineTo(x, y); },
+    arc(x, y, r, a0, a1, ccw) { path.arc(x, y, r, a0, a1, ccw); },
+    quadraticCurveTo(cx, cy, x, y) { path.quadraticCurveTo(cx, cy, x, y); },
+    closePath() { path.closePath(); },
+    fill() { ops.push([false, this.fillStyle, 0, path]); },
+    stroke() { ops.push([true, this.strokeStyle, this.lineWidth, path]); },
+  };
+  for (let i = 0; i < segmentCount(n); i++) drawSegment(rec, stroke, i, true);
+  outlineCache.set(stroke, { points: pts, key, ops });
+  return ops;
 }
 
 export function drawBackground(ctx, kind, w = PAGE_W, h = PAGE_H, paper = "#ffffff") {

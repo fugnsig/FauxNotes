@@ -1086,7 +1086,7 @@ function renderFrame() {
       continue;
     }
     if (entry.noteId !== state.model.id || entry.page !== state.page || !entry.stroke) continue;
-    drawStroke(ctx, entry.stroke);
+    drawStroke(ctx, entry.stroke, true);
     const pts = entry.stroke.points;
     if (pts && pts.length) {
       const [rx, ry] = pts[pts.length - 1];
