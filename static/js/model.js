@@ -394,7 +394,7 @@ export class NoteModel {
   }
 
   setFolder(folder) {
-    const f = String(folder || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 60);
+    const f = cleanFolderPath(folder);
     if (f === this.folder) return;
     this.folder = f;
     this.changeCounter++;
@@ -528,7 +528,7 @@ export class NoteModel {
       if (BACKGROUNDS.includes(background)) this.background = background;
       if (typeof landscape === "boolean") this.landscape = landscape;
       if (normalizeHex(paper)) this.paper = normalizeHex(paper);
-      if (typeof folder === "string") this.folder = folder.slice(0, 60);
+      if (typeof folder === "string") this.folder = cleanFolderPath(folder);
       if (typeof pinned === "boolean") this.pinned = pinned;
     }
 
@@ -652,6 +652,39 @@ export function modelFromDraft(rec) {
   };
   if (!(rec.dirty || rec.isLocalOnly)) return new NoteModel(fields);
   return NoteModel.fromBackup({ ...fields, deletedIds: rec.deletedIds });
+}
+
+/** Folder path such as "Work/Projects": "/" nests folders; blank parts are dropped (same as the PC). */
+export function cleanFolderPath(value) {
+  const parts = String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\\/g, "/").split("/");
+  return parts.map((p) => p.trim()).filter(Boolean).join("/").slice(0, 120).replace(/[/ ]+$/, "");
+}
+
+/**
+ * What the library shows inside folder `cur` ("" = top level): its subfolders, each with
+ * how many notes it holds at any depth, and the notes filed directly in it.
+ */
+export function folderView(notes, cur, emptyFolders = []) {
+  const prefix = cur ? `${cur}/` : "";
+  const counts = new Map();
+  const here = [];
+  for (const n of notes) {
+    const f = n.folder || "";
+    if (f === cur) here.push(n);
+    else if (f.startsWith(prefix)) {
+      const name = f.slice(prefix.length).split("/")[0];
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  }
+  // Folders made with "New folder" that hold no notes yet.
+  for (const f of emptyFolders) {
+    if (f !== cur && f.startsWith(prefix)) {
+      const name = f.slice(prefix.length).split("/")[0];
+      if (!counts.has(name)) counts.set(name, 0);
+    }
+  }
+  const folders = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([name, count]) => ({ name, path: prefix + name, count }));
+  return { folders, notes: here };
 }
 
 export function isUsableStroke(s) {

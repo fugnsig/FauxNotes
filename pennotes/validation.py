@@ -21,7 +21,7 @@ PAGE_W = 1240
 PAGE_H = 1754
 
 MAX_TITLE_LEN = 200
-MAX_FOLDER_LEN = 60
+MAX_FOLDER_LEN = 120
 MAX_PAGES = 300
 MAX_STROKES_PER_PAGE = 20_000
 MAX_POINTS_PER_STROKE = 20_000
@@ -100,12 +100,13 @@ def clean_title(value: Any) -> str:
 
 
 def clean_folder(value: Any) -> str:
+    """Folder path such as ``Work/Projects``: ``/`` nests folders; blank parts are dropped."""
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ValidationError("notebook name must be text")
-    cleaned = _CONTROL_RE.sub(" ", value).strip()
-    return cleaned[:MAX_FOLDER_LEN]
+        raise ValidationError("folder name must be text")
+    parts = (p.strip() for p in _CONTROL_RE.sub(" ", value).replace("\\", "/").split("/"))
+    return "/".join(p for p in parts if p)[:MAX_FOLDER_LEN].rstrip("/ ")
 
 
 def _number(value: Any, what: str) -> float:

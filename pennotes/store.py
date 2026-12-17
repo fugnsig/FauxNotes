@@ -66,6 +66,10 @@ class RevisionConflict(StoreError):
         self.current = current
 
 
+FOLDERS_FILE = ".folders.json"
+MAX_EMPTY_FOLDERS = 200
+
+
 def default_notes_dir() -> Path:
     env = os.environ.get("PEN_NOTES_DIR", "").strip()
     if env:
@@ -160,6 +164,7 @@ class NoteStore:
         (self.root / ".trash").mkdir(exist_ok=True)
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self._folders_lock = threading.Lock()
         self.cleanup_stale_temp_files()
         self.purge_expired_trash()
 
@@ -327,6 +332,41 @@ class NoteStore:
                     notes.append(self.get_meta(entry.name))
         notes.sort(key=lambda m: (bool(m.get("pinned", False)), str(m.get("updated", "")), m["id"]), reverse=True)
         return notes
+
+    # ------------------------------------------------------- empty folders
+    def empty_folders(self, notes: list[dict[str, Any]] | None = None) -> list[str]:
+        """Folders made with "New folder" that hold no notes yet, kept in .folders.json.
+
+        A folder leaves this list once a note is filed in it or below it: from then on
+        the notes themselves keep it.
+        """
+        raw = read_json(self.root / FOLDERS_FILE)
+        saved = raw.get("folders") if isinstance(raw, dict) else None
+        if not isinstance(saved, list):
+            return []
+        used = {str(n.get("folder") or "") for n in (self.list_notes() if notes is None else notes)}
+        out: list[str] = []
+        for value in saved:
+            with contextlib.suppress(ValidationError):
+                path = clean_folder(value)
+                if path and path not in out and not any(u == path or u.startswith(path + "/") for u in used):
+                    out.append(path)
+        return out[-MAX_EMPTY_FOLDERS:]
+
+    def add_folder(self, path: str) -> list[str]:
+        with self._folders_lock:
+            folders = self.empty_folders()
+            if path and path not in folders:
+                folders.append(path)
+            atomic_write_json(self.root / FOLDERS_FILE, {"folders": folders[-MAX_EMPTY_FOLDERS:]})
+        return self.empty_folders()
+
+    def remove_folder(self, path: str) -> list[str]:
+        """Forget an empty folder and any empty folders inside it."""
+        with self._folders_lock:
+            folders = [f for f in self.empty_folders() if f != path and not f.startswith(path + "/")]
+            atomic_write_json(self.root / FOLDERS_FILE, {"folders": folders})
+        return folders
 
     def get_strokes(self, note_id: str) -> dict[str, Any]:
         folder = self._existing_folder(note_id)

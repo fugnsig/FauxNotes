@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NoteModel, MAX_PAGES, isUsableStroke, modelFromDraft } from "../../static/js/model.js";
+import { NoteModel, MAX_PAGES, cleanFolderPath, folderView, isUsableStroke, modelFromDraft } from "../../static/js/model.js";
 import { MemoryVaultBackend, OfflineVault, detectMobileBrowser, installInstructions, isAndroidDevice, isLocalNoteId, isMobileOrTabletDevice, shouldShowInstallPrompt } from "../../static/js/offline.js";
 import { deglitchStrokeStart, detectShape, hexToHsv, hsvToHex, isPalmTouch, normalizeHex, pointInPolygon, shouldRejectTouch, smoothPoint, splitStrokeByCircle, strokeInLasso } from "../../static/js/ink.js";
 
@@ -851,4 +851,28 @@ test("paper colour changes undo and redo in order with strokes", () => {
   assert.ok(m.undo(0));
   assert.equal(m.pages[0].strokes.length, 1);
   assert.equal(m.paper, "#e6f0fb");
+});
+
+test("folder paths nest with / and match the PC's cleaning", () => {
+  assert.equal(cleanFolderPath(" Work / Projects/ "), "Work/Projects");
+  assert.equal(cleanFolderPath("//a\\b//"), "a/b");
+  assert.equal(cleanFolderPath("x".repeat(119) + "/y"), "x".repeat(119));
+  assert.equal(cleanFolderPath(null), "");
+});
+
+test("folderView lists subfolders with nested counts and only the notes filed here", () => {
+  const notes = [
+    { id: "1", folder: "" }, { id: "2", folder: "Work" }, { id: "3", folder: "Work/Projects" },
+    { id: "4", folder: "Work/Projects/Alpha" }, { id: "5", folder: "Home" }, { id: "6", folder: "Workshop" },
+  ];
+  const top = folderView(notes, "");
+  assert.deepEqual(top.folders.map((f) => [f.path, f.count]), [["Home", 1], ["Work", 3], ["Workshop", 1]]);
+  assert.deepEqual(top.notes.map((n) => n.id), ["1"]);
+  const work = folderView(notes, "Work");
+  assert.deepEqual(work.folders.map((f) => [f.path, f.count]), [["Work/Projects", 2]]);
+  assert.deepEqual(work.notes.map((n) => n.id), ["2"]);
+  assert.deepEqual(folderView(notes, "Work/Projects/Alpha"), { folders: [], notes: [notes[3]] });
+  // Empty folders from "New folder" show with a count of 0; ones with notes keep their count.
+  const withEmpty = folderView(notes, "Work", ["Work/Ideas", "Work/Projects", "Home/Garden", "Work"]);
+  assert.deepEqual(withEmpty.folders.map((f) => [f.path, f.count]), [["Work/Ideas", 0], ["Work/Projects", 2]]);
 });

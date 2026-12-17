@@ -122,7 +122,7 @@
         <button id="menu-btn" class="icon-btn" type="button" title="More" aria-label="More" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
         <div id="menu" class="menu" hidden>
           <button id="menu-pin" class="menu-item" type="button" data-action="toggle-pin"><svg class="icon"><use href="#i-pin"/></svg><span>Pin note</span></button>
-          <button class="menu-item" type="button" data-action="notebook"><svg class="icon"><use href="#i-folder"/></svg>Set notebook…</button>
+          <button class="menu-item" type="button" data-action="notebook"><svg class="icon"><use href="#i-folder"/></svg>Move to folder…</button>
           <button class="menu-item" type="button" data-action="pdf"><svg class="icon"><use href="#i-file"/></svg>Open as PDF</button>
           <button class="menu-item" type="button" data-action="share"><svg class="icon"><use href="#i-share"/></svg>Share…</button>
           <div class="menu-sep" role="separator"></div>
@@ -154,7 +154,7 @@
       </div>
       <div class="divider"></div>
       <div class="tool-group">
-        <button id="pen-only" class="tool-btn" type="button" aria-pressed="false" title="Pen only: fingers scroll instead of drawing"><svg class="icon"><use href="#i-hand"/></svg></button>
+        <button id="pen-only" class="tool-btn" type="button" aria-pressed="false" title="Fingers write. Tap to lock pen only (using a pen also switches it on)."><svg class="icon"><use href="#i-hand"/></svg></button>
         <button id="zoom-out" class="tool-btn" type="button" title="Zoom out" aria-label="Zoom out"><svg class="icon"><use href="#i-zoom-out"/></svg></button>
         <button id="zoom-in" class="tool-btn" type="button" title="Zoom in" aria-label="Zoom in"><svg class="icon"><use href="#i-zoom-in"/></svg></button>
         <button id="orientation" class="tool-btn" type="button" aria-pressed="false" aria-label="Landscape page" title="Portrait page: switch to landscape"><svg class="icon"><use href="#i-rotate"/></svg></button>
@@ -393,11 +393,11 @@
 
   <dialog id="notebook-dialog" class="dialog" aria-labelledby="notebook-title">
     <form id="notebook-form">
-      <h2 id="notebook-title">Set notebook</h2>
-      <p class="settings-lead">Group related notes together (leave blank for no notebook).</p>
+      <h2 id="notebook-title">Move to folder</h2>
+      <p id="notebook-lead" class="settings-lead">Use / for folders inside folders. Leave blank for the top level.</p>
       <label class="field">
-        <span>Notebook name</span>
-        <input id="notebook-input" type="text" maxlength="60" list="notebook-list" placeholder="e.g. Work, Study, Recipes" autocomplete="off">
+        <span id="notebook-label">Folder</span>
+        <input id="notebook-input" type="text" maxlength="120" list="notebook-list" placeholder="e.g. Work/Projects" autocomplete="off">
         <datalist id="notebook-list"></datalist>
       </label>
       <div class="dialog-actions">

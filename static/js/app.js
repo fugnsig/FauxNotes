@@ -5,7 +5,7 @@ import {
   hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, pageSize, pinchFrame, prepare, stepZoom, touchPolicy, roundPoint, normalisePressure,
   segmentCount, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt,
 } from "./ink.js";
-import { NoteModel, modelFromDraft } from "./model.js";
+import { NoteModel, cleanFolderPath, folderView, modelFromDraft } from "./model.js";
 import { installInstructions, isLocalNoteId, isMobileOrTabletDevice, isStandaloneMode, shouldShowInstallPrompt, vault } from "./offline.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -42,10 +42,10 @@ const state = {
   highlightColor: prefs.highlightColor,
   savedColors: prefs.savedColors,
   hiddenDefaults: prefs.hiddenDefaults,
+  emptyFolders: prefs.emptyFolders,
   paletteMode: "pen",
   size: prefs.size,
   penOnly: prefs.penOnly,
-  penOnlyAuto: prefs.penOnlyAuto,
   eraserMode: prefs.eraserMode,
   zoom: 1,
   scale: 1,
@@ -81,6 +81,9 @@ const state = {
   liveClients: 1,
   pendingSync: 0,
   devMode: false,
+  penAuto: false,
+  penAutoDismissed: false,
+  folderDialog: "move",
   syncingOffline: false,
   offlinePollTimer: null,
   followRemote: prefs.followRemote,
@@ -115,9 +118,9 @@ function loadPrefs() {
     highlightColor: HIGHLIGHT_COLORS[0][0],
     savedColors: [],
     hiddenDefaults: [],
+    emptyFolders: [],
     size: SIZES[1][0],
     penOnly: false,
-    penOnlyAuto: true,
     followRemote: true,
     eraserMode: "precision",
     installPrompt: true,
@@ -132,10 +135,12 @@ function loadPrefs() {
       color: typeof p.color === "string" && hexRe.test(p.color) ? p.color.toLowerCase() : d.color,
       highlightColor: typeof p.highlightColor === "string" && hexRe.test(p.highlightColor) ? p.highlightColor.toLowerCase() : d.highlightColor,
       savedColors: saved,
+      emptyFolders: Array.isArray(p.emptyFolders) ? [...new Set(p.emptyFolders.map(cleanFolderPath).filter(Boolean))].slice(0, 200) : [],
       hiddenDefaults: Array.isArray(p.hiddenDefaults) ? p.hiddenDefaults.filter((c) => DEFAULT_COLOR_HEXES.has(c)) : [],
       size: SIZES.some(([s]) => s === p.size) ? p.size : d.size,
-      penOnly: typeof p.penOnly === "boolean" ? p.penOnly : d.penOnly,
-      penOnlyAuto: typeof p.penOnlyAuto === "boolean" ? p.penOnlyAuto : d.penOnlyAuto,
+      // Older versions saved pen only when a pen was merely detected (penOnlyAuto still true);
+      // only a choice made with the hand button counts as the lock.
+      penOnly: p.penOnly === true && p.penOnlyAuto !== true,
       followRemote: typeof p.followRemote === "boolean" ? p.followRemote : d.followRemote,
       eraserMode: p.eraserMode === "stroke" || p.eraserMode === "precision" ? p.eraserMode : d.eraserMode,
       installPrompt: typeof p.installPrompt === "boolean" ? p.installPrompt : d.installPrompt,
@@ -152,9 +157,9 @@ function savePrefs() {
       highlightColor: state.highlightColor,
       savedColors: state.savedColors,
       hiddenDefaults: state.hiddenDefaults,
+      emptyFolders: state.emptyFolders,
       size: state.size,
       penOnly: state.penOnly,
-      penOnlyAuto: state.penOnlyAuto,
       followRemote: state.followRemote,
       eraserMode: state.eraserMode,
       installPrompt: state.installPrompt,
@@ -278,6 +283,11 @@ async function loadLibrary(seq = state.navSeq) {
     const data = await api("GET", "/api/notes", undefined, { timeout: 8000 });
     if (seq !== state.navSeq) return;
     const serverNotes = Array.isArray(data?.notes) ? data.notes : [];
+    // The PC keeps the empty folders; this device keeps a copy to show them offline.
+    if (Array.isArray(data?.folders)) {
+      state.emptyFolders = data.folders.map(cleanFolderPath).filter(Boolean);
+      savePrefs();
+    }
     await vault.cacheLibraryList(serverNotes);
     state.libraryNotes = await vault.listNotes();
     renderLibrary();
@@ -305,55 +315,116 @@ async function loadLibrary(seq = state.navSeq) {
   }
 }
 
+const inFolder = (path, f) => path === f || path.startsWith(`${f}/`);
+
 function renderLibrary() {
+  // An empty folder needs remembering only until a note is filed in it or below it.
+  const paths = state.libraryNotes.map((n) => n.folder || "");
+  const stillEmpty = state.emptyFolders.filter((f) => !paths.some((p) => inFolder(p, f)));
+  if (stillEmpty.length !== state.emptyFolders.length) {
+    state.emptyFolders = stillEmpty;
+    savePrefs();
+  }
   renderNotebookBar();
   const q = $("#search").value.trim().toLowerCase();
-  const notes = state.libraryNotes.filter((n) => {
-    if (state.activeFolder === "__pinned__" && !n.pinned) return false;
-    if (state.activeFolder && state.activeFolder !== "__pinned__" && (n.folder || "") !== state.activeFolder) return false;
-    if (!q) return true;
-    return String(n.title || "").toLowerCase().includes(q) || String(n.folder || "").toLowerCase().includes(q);
-  });
+  let folders = [];
+  let notes;
+  if (q) {
+    // Search looks in every folder.
+    notes = state.libraryNotes.filter((n) =>
+      String(n.title || "").toLowerCase().includes(q) || String(n.folder || "").toLowerCase().includes(q));
+  } else if (state.activeFolder === "__pinned__") {
+    notes = state.libraryNotes.filter((n) => n.pinned);
+  } else {
+    ({ folders, notes } = folderView(state.libraryNotes, state.activeFolder, state.emptyFolders));
+  }
   $("#library-empty").hidden = state.libraryNotes.length > 0;
-  $("#no-results").hidden = !(state.libraryNotes.length > 0 && notes.length === 0);
-  $("#note-grid").replaceChildren(...notes.map(noteCard));
+  $("#no-results").hidden = !(state.libraryNotes.length > 0 && notes.length === 0 && folders.length === 0);
+  $("#note-grid").replaceChildren(...folders.map(folderCard), ...notes.map(noteCard));
 }
 
+function folderCard(f) {
+  const open = el("button", { class: "folder-card", type: "button", onclick: () => { state.activeFolder = f.path; renderLibrary(); } },
+    icon("folder"),
+    el("span", { class: "card-title", text: f.name }),
+    el("span", { class: "card-meta", text: f.count ? `${f.count} note${f.count === 1 ? "" : "s"}` : "Empty" }));
+  // Only empty folders can go; ones with notes disappear when their notes move out.
+  const remove = f.count ? null : el("button", {
+    class: "card-delete", type: "button", title: "Remove empty folder", "aria-label": `Remove folder ${f.name}`,
+    onclick: () => updateFolders("DELETE", `/api/folders?path=${encodeURIComponent(f.path)}`),
+  }, icon("trash"));
+  return el("li", { class: "folder-item" }, open, remove);
+}
+
+async function updateFolders(method, url, body) {
+  try {
+    const res = await api(method, url, body);
+    state.emptyFolders = res.folders.map(cleanFolderPath).filter(Boolean);
+    savePrefs();
+    return true;
+  } catch (err) {
+    toast(err instanceof NetworkError ? "Connect to your PC to change folders." : err.message, { error: true });
+    return false;
+  } finally {
+    renderLibrary();
+  }
+}
+
+function openFolderDialog(mode) {
+  state.folderDialog = mode;
+  const create = mode === "create";
+  const here = state.activeFolder && state.activeFolder !== "__pinned__" ? state.activeFolder : "";
+  $("#notebook-title").textContent = create ? "New folder" : "Move to folder";
+  $("#notebook-lead").textContent = create
+    ? `Inside: ${["All notes", ...(here ? here.split("/") : [])].join(" › ")}`
+    : "Use / for folders inside folders. Leave blank for the top level.";
+  $("#notebook-label").textContent = create ? "Folder name" : "Folder";
+  $("#notebook-input").placeholder = create ? "e.g. Projects" : "e.g. Work/Projects";
+  $("#notebook-input").value = create ? "" : state.model?.folder || "";
+  // Offer every folder and each parent folder, so a note can go anywhere in the tree.
+  const folders = create ? [] : [...new Set([...state.libraryNotes.map((n) => n.folder || ""), ...state.emptyFolders].flatMap((f) => {
+    const parts = f.split("/").filter(Boolean);
+    return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+  }))].sort();
+  $("#notebook-list").replaceChildren(...folders.map((f) => el("option", { value: f })));
+  openDialog($("#notebook-dialog"));
+  $("#notebook-input").focus();
+}
+
+// Breadcrumb for the current folder (All notes › Work › Projects), plus Pinned.
 function renderNotebookBar() {
   const bar = $("#notebook-bar");
-  const folders = [...new Set(state.libraryNotes.map((n) => n.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const paths = [...state.libraryNotes.map((n) => n.folder || ""), ...state.emptyFolders];
   const anyPinned = state.libraryNotes.some((n) => n.pinned);
-  if (!folders.length && !anyPinned) {
-    bar.hidden = true;
-    if (state.activeFolder) state.activeFolder = "";
-    return;
-  }
-  if (state.activeFolder && state.activeFolder !== "__pinned__" && !folders.includes(state.activeFolder)) {
+  const cur = state.activeFolder;
+  // A folder exists while some note is in it or below it; otherwise fall back to the top level.
+  if ((cur === "__pinned__" && !anyPinned) || (cur && cur !== "__pinned__" && !paths.some((p) => p === cur || p.startsWith(`${cur}/`)))) {
     state.activeFolder = "";
   }
   bar.hidden = false;
+  const go = (path) => () => { state.activeFolder = path; renderLibrary(); };
   const chips = [
-    el("button", {
-      class: `nb-chip${state.activeFolder === "" ? " active" : ""}`,
-      type: "button",
-      text: `All notes (${state.libraryNotes.length})`,
-      onclick: () => { state.activeFolder = ""; renderLibrary(); },
-    }),
+    el("button", { class: `nb-chip${state.activeFolder === "" ? " active" : ""}`, type: "button", text: "All notes", onclick: go("") }),
   ];
+  if (state.activeFolder && state.activeFolder !== "__pinned__") {
+    const parts = state.activeFolder.split("/");
+    parts.forEach((name, i) => {
+      const path = parts.slice(0, i + 1).join("/");
+      chips.push(el("span", { class: "nb-sep", text: "›", "aria-hidden": "true" }));
+      chips.push(el("button", {
+        class: `nb-chip${path === state.activeFolder ? " active" : ""}`, type: "button", onclick: go(path),
+      }, icon("folder"), el("span", { text: name })));
+    });
+  }
   if (anyPinned) {
     chips.push(el("button", {
-      class: `nb-chip${state.activeFolder === "__pinned__" ? " active" : ""}`,
+      class: `nb-chip nb-pinned${state.activeFolder === "__pinned__" ? " active" : ""}`,
       type: "button",
-      onclick: () => { state.activeFolder = "__pinned__"; renderLibrary(); },
+      onclick: go("__pinned__"),
     }, icon("pin"), el("span", { text: "Pinned" })));
   }
-  for (const f of folders) {
-    chips.push(el("button", {
-      class: `nb-chip${state.activeFolder === f ? " active" : ""}`,
-      type: "button",
-      onclick: () => { state.activeFolder = f; renderLibrary(); },
-    }, icon("folder"), el("span", { text: f })));
-  }
+  chips.push(el("button", { class: "nb-chip nb-new", type: "button", onclick: () => openFolderDialog("create") },
+    icon("plus"), el("span", { text: "New folder" })));
   bar.replaceChildren(...chips);
 }
 
@@ -942,7 +1013,15 @@ function updateUi() {
     emBtn.dataset.mode = state.eraserMode;
     emBtn.textContent = state.eraserMode === "precision" ? "Precision" : "Whole";
   }
-  $("#pen-only").setAttribute("aria-pressed", String(state.penOnly));
+  const handBtn = $("#pen-only");
+  const auto = !state.penOnly && state.penAuto;
+  handBtn.setAttribute("aria-pressed", String(penMode()));
+  handBtn.dataset.auto = String(auto);
+  handBtn.title = state.penOnly
+    ? "Pen only (locked): fingers scroll. Tap to write with your finger."
+    : auto
+      ? "Pen detected: fingers scroll. Tap to write with your finger."
+      : "Fingers write. Tap to lock pen only (using a pen also switches it on).";
   canvas.style.cursor = state.tool === "eraser" ? "none" : (state.tool === "lasso" ? "default" : "crosshair");
   $("#menu-pin span").textContent = m.pinned ? "Unpin note" : "Pin note";
   $("#page-label").setAttribute("aria-expanded", String(state.pageStripOpen));
@@ -1032,6 +1111,13 @@ function notePenActivity(contact = true) {
   if (contact) endPinch();
 }
 
+// Pen mode: fingers scroll instead of writing. Like Apple Notes and Samsung Notes, using a pen
+// turns it on and it stays on until the hand button turns it off; the hand button can also lock it.
+// Only the lock is saved: after a reload, fingers write until a pen is used again.
+function penMode() {
+  return state.penOnly || state.penAuto;
+}
+
 function touchOpts(now) {
   return { activePointerType: state.activePointerType, lastPenAt: state.lastPenAt, now, cooldownMs: PEN_COOLDOWN_MS };
 }
@@ -1103,6 +1189,9 @@ function onPointerDown(e) {
   }
   const policy = touchPolicy(e, touchOpts(now));
   if (e.pointerType === "touch") {
+    if (state.devMode) {
+      devReport(`touch ${policy} w=${e.width} h=${e.height} p=${e.pressure} penMode=${penMode()} locked=${state.penOnly} activePointer=${state.activePointerType}`);
+    }
     if (policy === "reject") return;
     state.touches.set(e.pointerId, [e.clientX, e.clientY]);
     if (state.touches.size === 2) {
@@ -1116,13 +1205,12 @@ function onPointerDown(e) {
     if (policy === "gesture") return; // pen nearby: one finger neither draws nor scrolls
   }
   if (state.activePointer !== null) return;
-  if (e.pointerType === "pen" && !state.penOnly && state.penOnlyAuto) {
-    state.penOnly = true;
-    savePrefs();
+  if (e.pointerType === "pen" && !penMode() && !state.penAutoDismissed) {
+    state.penAuto = true;
     updateUi();
-    toast("Pen detected. Palm rejection active; fingers scroll and pen writes.");
+    toast("Pen detected: fingers now scroll. Tap the hand button to write with your finger.");
   }
-  if (e.pointerType === "touch" && state.penOnly) {
+  if (e.pointerType === "touch" && penMode()) {
     // Fingers scroll the page ourselves (with a deadzone so resting touches don't jiggle).
     if (!state.pan) {
       state.pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop, started: false };
@@ -2004,12 +2092,7 @@ async function menuAction(action) {
     scheduleSave(0);
     toast(m.pinned ? "Note pinned" : "Note unpinned");
   } else if (action === "notebook") {
-    const dlg = $("#notebook-dialog");
-    $("#notebook-input").value = m.folder || "";
-    const folders = [...new Set(state.libraryNotes.map((n) => n.folder).filter(Boolean))].sort();
-    $("#notebook-list").replaceChildren(...folders.map((f) => el("option", { value: f })));
-    openDialog(dlg);
-    $("#notebook-input").focus();
+    openFolderDialog("move");
   } else if (action === "pdf") {
     const url = `/api/notes/${encodeURIComponent(m.id)}/note.pdf`;
     if (!m.hasUnsaved() && m.revision > 0) {
@@ -3063,13 +3146,23 @@ function wire() {
     updateUi();
   });
   $("#notebook-cancel").addEventListener("click", () => closeDialog($("#notebook-dialog")));
-  $("#notebook-form").addEventListener("submit", (e) => {
+  $("#notebook-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.folderDialog === "create") {
+      const here = state.activeFolder && state.activeFolder !== "__pinned__" ? state.activeFolder : "";
+      const name = cleanFolderPath($("#notebook-input").value);
+      if (!name) return;
+      const path = cleanFolderPath(here ? `${here}/${name}` : name);
+      closeDialog($("#notebook-dialog"));
+      state.activeFolder = path;
+      await updateFolders("POST", "/api/folders", { path });
+      return;
+    }
     if (!state.model) return;
     state.model.setFolder($("#notebook-input").value);
     closeDialog($("#notebook-dialog"));
     scheduleSave(0);
-    toast(state.model.folder ? `Moved to "${state.model.folder}"` : "Removed from notebook");
+    toast(state.model.folder ? `Moved to "${state.model.folder.replaceAll("/", " › ")}"` : "Removed from folder");
   });
   $("#undo").addEventListener("click", act((m) => { clearSelection(); if (m.undo(state.page)) scheduleSave(); }));
   $("#redo").addEventListener("click", act((m) => { clearSelection(); if (m.redo(state.page)) scheduleSave(); }));
@@ -3085,11 +3178,18 @@ function wire() {
     redraw(); updateUi(); scheduleSave();
   });
   $("#pen-only").addEventListener("click", () => {
-    state.penOnly = !state.penOnly;
-    state.penOnlyAuto = false; // the user chose; stop switching automatically
+    if (penMode()) {
+      // Off means fingers write, and the pen must not switch it back on this visit.
+      state.penOnly = false;
+      state.penAuto = false;
+      state.penAutoDismissed = true;
+      toast("Fingers write.");
+    } else {
+      state.penOnly = true;
+      toast("Pen only locked: fingers scroll.");
+    }
     savePrefs();
     updateUi();
-    toast(state.penOnly ? "Pen only: fingers scroll the page." : "Fingers can write too.");
   });
   $("#eraser-mode").addEventListener("click", () => {
     state.eraserMode = state.eraserMode === "precision" ? "stroke" : "precision";

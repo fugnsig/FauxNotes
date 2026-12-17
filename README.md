@@ -31,7 +31,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Works offline**: write away from home, it syncs when you're back
 - **Share** a note as a PDF to email, WhatsApp, Messages, Drive and more
 - **Paper**: lined, grid, dotted or blank, in any colour from the colour wheel
-- **Notebooks, pins and search**
+- **Folders inside folders**: **+ New folder** in the library, or ⋯ → Move to folder… (e.g. `Work/Projects`); plus pins and search
 - **Palm rejection** for active pens, passive styluses and fingers
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
@@ -85,7 +85,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | **Delete** | Delete lasso selection |
 | **Esc** | Close menu or clear selection |
 
-Hold still at the end of a stroke to snap it to a line, circle or rectangle. The **hand** button makes fingers scroll and only the pen draw.
+Hold still at the end of a stroke to snap it to a line, circle or rectangle. **Finger or pen:** fingers write until you use a pen; then fingers scroll. Tap the **hand** button to write with your finger again, or tap it to lock pen only (kept after a reload).
 
 ## Troubleshooting
 
@@ -112,6 +112,7 @@ notes/
     transcription.md          text saved by Claude (optional)
     _ocr/, _pdf/              cropped OCR images, PDF parts
   .trash/                     deleted notes, purged after 30 days
+  .folders.json               empty folders made with New folder
 tls/                          HTTPS certificate and keys (never commit)
 ```
 

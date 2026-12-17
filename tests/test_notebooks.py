@@ -11,6 +11,7 @@ from pennotes.mcp import McpServer
 from pennotes.store import NoteStore
 from pennotes.validation import ValidationError, clean_folder, parse_save_payload
 from pennotes.web import PenNotesServer
+from tests.conftest import Client
 
 
 def test_notebooks_and_pinning_store_and_mcp(tmp_path: Path) -> None:
@@ -40,8 +41,12 @@ def test_notebooks_and_pinning_store_and_mcp(tmp_path: Path) -> None:
 
     # Clean folder validation
     assert clean_folder("  My\nNotebook\x00  ") == "My Notebook"
-    with pytest.raises(ValidationError, match="notebook"):
+    with pytest.raises(ValidationError, match="folder"):
         clean_folder(123)
+    # Folders inside folders: "/" nests, blank parts and stray spaces go.
+    assert clean_folder(" Work / Projects/ ") == "Work/Projects"
+    assert clean_folder("//a\\b//") == "a/b"
+    assert clean_folder("x" * 119 + "/y") == "x" * 119
 
 
 def test_patch_note_metadata_http(tmp_path: Path) -> None:
@@ -116,3 +121,32 @@ def test_paper_colour_persists_and_old_clients_keep_it(tmp_path: Path) -> None:
     for bad in ("black", 3, "", "#fff", "#gggggg", "#ffffff;"):
         with pytest.raises(ValidationError):
             parse_save_payload({"pages": [{"strokes": []}], "paper": bad})
+
+
+def test_empty_folders_live_on_the_pc_until_a_note_moves_in(client: Client) -> None:
+    assert client.json("GET", "/api/notes")[1]["folders"] == []
+    status, body = client.json("POST", "/api/folders", {"path": " Work / Ideas "})
+    assert status == 200
+    assert body["folders"] == ["Work/Ideas"]
+    client.json("POST", "/api/folders", {"path": "Work/Ideas/Big"})
+    client.json("POST", "/api/folders", {"path": "Home"})
+    assert client.json("GET", "/api/notes")[1]["folders"] == ["Work/Ideas", "Work/Ideas/Big", "Home"]
+    assert client.json("POST", "/api/folders", {"path": " / "})[0] == 422
+
+    # A note filed below a folder makes it a normal folder, so it leaves the empty list.
+    client.json("POST", "/api/notes", {"title": "Plan", "folder": "Work/Ideas/Big"})
+    assert client.json("GET", "/api/notes")[1]["folders"] == ["Home"]
+
+    status, body = client.json("DELETE", "/api/folders?path=Home")
+    assert status == 200
+    assert body["folders"] == []
+
+
+def test_removing_a_folder_removes_empty_folders_inside_it(tmp_path: Path) -> None:
+    store = NoteStore(tmp_path)
+    store.add_folder("A")
+    store.add_folder("A/B")
+    store.add_folder("AB")
+    assert store.remove_folder("A") == ["AB"]
+    (tmp_path / ".folders.json").write_text("not json")
+    assert store.empty_folders() == []  # a damaged file never breaks the library

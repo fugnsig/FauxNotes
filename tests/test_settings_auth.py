@@ -72,7 +72,7 @@ def test_passcode_protects_api_and_unlocks_with_cookie(tmp_path: Path) -> None:
         resp = conn.getresponse()
         body = json.loads(resp.read())
         assert resp.status == 200
-        assert body == {"notes": []}
+        assert body == {"notes": [], "folders": []}
         conn.close()
     finally:
         srv.shutdown()

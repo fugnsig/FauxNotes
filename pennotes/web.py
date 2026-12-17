@@ -815,9 +815,28 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
 
+        if path == "/api/folders":
+            if method == "POST":
+                data = self._read_json(MAX_SMALL_BODY)
+                folder = clean_folder(data.get("path") if isinstance(data, dict) else None)
+                if not folder:
+                    raise ValidationError("folder name is required")
+                folders = store.add_folder(folder)
+            elif method == "DELETE":
+                folder = clean_folder(parse_qs(urlsplit(self.path).query).get("path", [""])[0])
+                if not folder:
+                    raise ValidationError("folder name is required")
+                folders = store.remove_folder(folder)
+            else:
+                raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
+            self.server.events.publish("meta", client_id=self._client_id())  # other devices reload the library
+            self._json(HTTPStatus.OK, {"folders": folders})
+            return
+
         if path == "/api/notes":
             if method in ("GET", "HEAD"):
-                self._json(HTTPStatus.OK, {"notes": store.list_notes()})
+                notes = store.list_notes()
+                self._json(HTTPStatus.OK, {"notes": notes, "folders": store.empty_folders(notes)})
                 return
             if method == "POST":
                 data = self._read_json(MAX_SMALL_BODY)
