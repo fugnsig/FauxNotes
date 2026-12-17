@@ -33,7 +33,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Paper**: lined, grid, dotted or blank, portrait or landscape, in any colour from the colour wheel
 - **Folders inside folders**: **+ New folder** in the library, or ⋯ → Move to folder… (e.g. `Work/Projects`); plus pins and search
 - **Finger or pen**: write with either; picking up a stylus switches to pen mode, with palm rejection
-- **Lock notes with a PIN**: ⋯ → Lock note…. Locked notes show blurred in the library, and the PC won't send them to any device until the PIN is entered (Claude can still read them)
+- **Lock notes with a PIN**: blurred in the library, and the PC won't send them to any device without the PIN ([more](#locked-notes))
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
 - **Zero dependencies**: Python standard library only
@@ -61,6 +61,15 @@ Sharing needs a secure page, so each tablet needs a one-time setup. Share walks 
 - Skip the setup and Share simply downloads the PDF.
 - The certificate only works for FauxNotes on your home network, never for other sites.
 - The PC itself needs no setup.
+
+## Locked notes
+
+**⋯ → Lock note…** The first time, choose a PIN (4 to 12 digits). That one PIN opens every locked note, on every device.
+
+- Leaving a note locks it again; after 10 minutes idle it asks for the PIN again.
+- Wrong guesses shut out PIN entry for longer each time, up to an hour.
+- Tablets don't keep offline copies of locked notes.
+- Claude can still read locked notes, and the files on the PC aren't encrypted: anyone using the PC can open them.
 
 ## Connect Claude (MCP)
 
@@ -144,7 +153,7 @@ static/                   browser app (vanilla ES modules)
 tests/                    pytest; tests/js for Node
 ```
 
-Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch, delete), `/api/notes/{id}/note.pdf`, `/api/events` (live sync), `/api/connect`, `/api/connect/ca.crt`, `/api/settings`.
+Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch, delete), `/api/notes/{id}/note.pdf`, `/api/events` (live sync), `/api/locked` (note PIN), `/api/connect`, `/api/connect/ca.crt`, `/api/settings`.
 
 </details>
 
