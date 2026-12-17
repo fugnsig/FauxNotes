@@ -81,6 +81,7 @@ const state = {
   liveClients: 1,
   pendingSync: 0,
   devMode: false,
+  noteLocked: false, // the open note is locked (this device entered the PIN)
   penAuto: false,
   folderDialog: "move",
   syncingOffline: false,
@@ -428,8 +429,10 @@ function renderNotebookBar() {
 }
 
 function noteCard(n) {
-  const thumb = el("div", { class: "thumb" });
-  if (isLocalNoteId(n.id)) {
+  const thumb = el("div", { class: n.locked ? "thumb locked" : "thumb" });
+  if (n.locked) {
+    thumb.append(icon("lock"));
+  } else if (isLocalNoteId(n.id)) {
     thumb.append(icon("logo"));
   } else {
     const img = el("img", {
@@ -445,6 +448,7 @@ function noteCard(n) {
   const meta = el("div", { class: "card-meta" },
     el("span", { text: `${formatDate(n.updated)} · ${pages} page${pages === 1 ? "" : "s"}` }),
     n.offline_pending ? el("span", { class: "badge-offline", text: "Queued" }) : null,
+    n.locked ? el("span", { class: "badge", text: "Locked" }) : null,
     n.folder ? el("span", { class: "badge-folder", text: n.folder }) : null,
     n.has_transcription ? el("span", { class: "badge", text: "Transcribed" }) : null,
   );
@@ -523,7 +527,7 @@ async function deleteNote(id, title) {
       await refreshPendingCount();
       toast("Offline note deleted");
     } else {
-      await api("DELETE", `/api/notes/${encodeURIComponent(id)}`);
+      await withNotePin(() => api("DELETE", `/api/notes/${encodeURIComponent(id)}`));
       await vault.markSynced(id, { deleted: true });
       clearBackup(id);
       toast("Note moved to the trash folder");
@@ -615,6 +619,7 @@ async function openNote(id, seq = state.navSeq) {
       const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`, undefined, { timeout: 8000 });
       if (seq !== state.navSeq) return;
       await vault.cacheNote(id, data.note, data.strokes);
+      state.noteLocked = Boolean(data.note.locked);
       if (cached && cached.dirty && cached.strokes) {
         // Start from the unsynced draft and merge the PC's copy in, so neither side's strokes are lost.
         model = modelFromDraft(cached);
@@ -627,6 +632,14 @@ async function openNote(id, seq = state.navSeq) {
       if (seq !== state.navSeq) return;
       if (err instanceof ApiError && err.status === 401) {
         openLockDialog();
+        return;
+      }
+      if (err instanceof ApiError && err.status === 423) {
+        // Ask over the library, not over whatever the editor last showed.
+        $("#editor").hidden = true;
+        $("#library").hidden = false;
+        if (await askNotePin()) return openNote(id, seq);
+        location.hash = "#/";
         return;
       }
       if (err instanceof ApiError && err.status === 404) {
@@ -642,7 +655,10 @@ async function openNote(id, seq = state.navSeq) {
         updateLiveUi();
         toast("Opened offline copy - edits will sync when back on your PC's Wi-Fi.");
       } else if (!backup) {
-        toast(err instanceof NetworkError ? "Offline: this note hasn't been opened on this device yet." : err.message, { error: true });
+        const msg = cached?.meta?.locked
+          ? "Locked notes open only when your PC is reachable."
+          : "Offline: this note hasn't been opened on this device yet.";
+        toast(err instanceof NetworkError ? msg : err.message, { error: true });
         location.hash = "#/";
         return;
       }
@@ -680,6 +696,109 @@ async function leaveEditor() {
   state.model = null;
   state.firstUnsavedAt = 0;
   state.retryDelay = 0;
+  if (state.noteLocked) relockNotes();
+}
+
+// ----------------------------------------------------------------- locked notes
+// One PIN, kept on the PC, opens every locked note. The PC refuses a locked note's pages,
+// preview and PDF until this device enters it; leaving the note locks the device again.
+function relockNotes() {
+  state.noteLocked = false;
+  api("POST", "/api/locked/lock").catch(() => {});
+}
+
+/** Unlock locked notes on this device, asking for the PIN (or to choose one if none is set yet).
+ * Resolves true once the PC accepts it. */
+async function askNotePin() {
+  let st = null;
+  try {
+    st = await api("GET", "/api/locked");
+  } catch {
+    // Let the dialog report it if the PC is unreachable.
+  }
+  if (st?.unlocked) return true;
+  const dlg = $("#note-pin-dialog");
+  const set = st ? !st.pin_set : false;
+  $("#note-pin-title").textContent = set ? "Choose a PIN for locked notes" : "Enter PIN";
+  $("#note-pin-lead").textContent = set
+    ? "4 to 12 digits. The same PIN opens every locked note, on every device."
+    : "This note is locked.";
+  $("#note-pin-again-field").hidden = !set;
+  $("#note-pin-again").required = set;
+  $("#note-pin-submit").textContent = set ? "Set PIN" : "Unlock";
+  $("#note-pin-error").hidden = true;
+  $("#note-pin").value = "";
+  $("#note-pin-again").value = "";
+  return new Promise((resolve) => {
+    const fail = (msg) => {
+      $("#note-pin-error").textContent = msg;
+      $("#note-pin-error").hidden = false;
+      $("#note-pin").select();
+    };
+    const onSubmit = async (e) => {
+      e.preventDefault();
+      const pin = $("#note-pin").value.trim();
+      if (!/^[0-9]{4,12}$/.test(pin)) return fail("Use 4 to 12 digits.");
+      if (set && pin !== $("#note-pin-again").value.trim()) return fail("The two PINs don't match.");
+      try {
+        await api("POST", set ? "/api/locked/pin" : "/api/locked/unlock", { pin });
+      } catch (err) {
+        return fail(err instanceof NetworkError ? "Can't reach your PC." : err.message);
+      }
+      done(true);
+      startLiveSync(); // reconnect so live strokes of this note reach the device
+    };
+    const done = (ok) => {
+      $("#note-pin-form").removeEventListener("submit", onSubmit);
+      dlg.removeEventListener("cancel", onCancel);
+      $("#note-pin-cancel").onclick = null;
+      document.body.classList.remove("note-pin-open");
+      closeDialog(dlg);
+      resolve(ok);
+    };
+    const onCancel = (e) => {
+      e.preventDefault();
+      done(false);
+    };
+    $("#note-pin-form").addEventListener("submit", onSubmit);
+    dlg.addEventListener("cancel", onCancel);
+    $("#note-pin-cancel").onclick = () => done(false);
+    document.body.classList.add("note-pin-open");
+    openDialog(dlg);
+    $("#note-pin").focus();
+  });
+}
+
+/** Run a request; if the note is locked, ask for the PIN once and try again. */
+async function withNotePin(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 423) || !(await askNotePin())) throw err;
+    try {
+      return await fn();
+    } finally {
+      if (!state.model) relockNotes(); // in the library nothing stays unlocked
+    }
+  }
+}
+
+async function toggleNoteLock(m) {
+  if (isLocalNoteId(m.id)) {
+    toast("Let this note reach your PC before locking it.");
+    return;
+  }
+  try {
+    if (!state.noteLocked && !(await askNotePin())) return;
+    const meta = await withNotePin(() =>
+      api("PATCH", `/api/notes/${encodeURIComponent(m.id)}`, { locked: !state.noteLocked }));
+    state.noteLocked = Boolean(meta.locked);
+    await vault.cacheNote(m.id, meta); // a locked note's strokes leave this device's offline copy
+    updateUi();
+    toast(state.noteLocked ? "Note locked: opening it needs your PIN." : "Lock removed.");
+  } catch (err) {
+    toast(err instanceof NetworkError ? "Connect to your PC to lock or unlock notes." : err.message, { error: true });
+  }
 }
 
 /** [width, height] of the open note's pages. */
@@ -1023,6 +1142,7 @@ function updateUi() {
       : "Fingers write. Tap to lock pen only (using a pen also switches it on).";
   canvas.style.cursor = state.tool === "eraser" ? "none" : (state.tool === "lasso" ? "default" : "crosshair");
   $("#menu-pin span").textContent = m.pinned ? "Unpin note" : "Pin note";
+  $("#menu-lock span").textContent = state.noteLocked ? "Remove lock" : "Lock note…";
   $("#page-label").setAttribute("aria-expanded", String(state.pageStripOpen));
   $("#page-strip").hidden = !state.pageStripOpen;
   if (state.pageStripOpen) renderPageStrip();
@@ -1729,6 +1849,14 @@ async function saveNow({ immediate = false } = {}) {
     if (err instanceof ApiError && err.status === 401) {
       state.saveBlocked = true;
       openLockDialog();
+    } else if (err instanceof ApiError && err.status === 423) {
+      // The unlock ran out while the note was open: changes stay on this device until the PIN is entered.
+      state.saveBlocked = true;
+      askNotePin().then((ok) => {
+        if (!ok || state.model !== m) return;
+        state.saveBlocked = false;
+        scheduleSave(0);
+      });
     } else if (err instanceof ApiError && err.status === 409) {
       // Auto-merge concurrent edits by stroke ID instead of interrupting with a conflict banner.
       const merged = await autoMergeOnConflict(m);
@@ -2086,7 +2214,9 @@ async function menuAction(action) {
   closeMenu();
   const m = state.model;
   if (!m) return;
-  if (action === "toggle-pin") {
+  if (action === "toggle-lock") {
+    await toggleNoteLock(m);
+  } else if (action === "toggle-pin") {
     m.setPinned(!m.pinned);
     updateUi();
     scheduleSave(0);
@@ -2915,6 +3045,15 @@ function wire() {
       toast("Address copied");
     } catch {
       toast(text);
+    }
+  });
+  $("#settings-reset-note-pin").addEventListener("click", async () => {
+    if (!(await confirmDialog("Reset the PIN for locked notes?", "Locked notes stay locked. The next one you open asks you to choose a new PIN.", "Reset PIN"))) return;
+    try {
+      await api("DELETE", "/api/locked/pin");
+      toast("PIN reset. Open a locked note to choose a new one.");
+    } catch (err) {
+      toast(err instanceof ApiError && err.status === 403 ? "Reset the PIN on the PC itself." : err.message, { error: true });
     }
   });
   $("#settings-dev-mode").addEventListener("change", async (e) => {

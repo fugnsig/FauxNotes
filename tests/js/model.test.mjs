@@ -876,3 +876,15 @@ test("folderView lists subfolders with nested counts and only the notes filed he
   const withEmpty = folderView(notes, "Work", ["Work/Ideas", "Work/Projects", "Home/Garden", "Work"]);
   assert.deepEqual(withEmpty.folders.map((f) => [f.path, f.count]), [["Work/Ideas", 0], ["Work/Projects", 2]]);
 });
+
+test("OfflineVault: a locked note's strokes are never kept on the device", async () => {
+  const v = new OfflineVault(new MemoryVaultBackend());
+  const meta = { id: "n1", title: "Diary", revision: 1, page_count: 1 };
+  const strokes = { format: 1, pages: [{ strokes: [{ id: "s1", points: [[1, 1, 0.5]] }] }] };
+  await v.cacheNote("n1", meta, strokes);
+  assert.ok((await v.getNote("n1")).strokes);
+  await v.cacheLibraryList([{ ...meta, locked: true }]);
+  assert.equal((await v.getNote("n1")).strokes, null);
+  await v.cacheNote("n1", { ...meta, locked: true }, strokes);
+  assert.equal((await v.getNote("n1")).strokes, null);
+});

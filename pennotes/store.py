@@ -245,6 +245,7 @@ class NoteStore:
         pinned: bool = False,
         landscape: bool = False,
         paper: str = "#ffffff",
+        locked: bool = False,
         recovered: bool = False,
     ) -> dict[str, Any]:
         meta: dict[str, Any] = {
@@ -260,6 +261,7 @@ class NoteStore:
             "pinned": pinned,
             "landscape": landscape,
             "paper": paper,
+            "locked": locked,
             "page_size": page_size(landscape),
             "pages": [{"number": i + 1, "image": png_name(i)} for i in range(page_count)],
         }
@@ -292,6 +294,7 @@ class NoteStore:
             pinned=bool(pinned) if isinstance(pinned, bool) else False,
             landscape=raw.get("landscape") is True,
             paper=_stored_paper(raw.get("paper")),
+            locked=raw.get("locked") is True,
         )
 
     def get_meta(self, note_id: str) -> dict[str, Any]:
@@ -416,8 +419,9 @@ class NoteStore:
         folder: str | None = None,
         pinned: bool | None = None,
         title: str | None = None,
+        locked: bool | None = None,
     ) -> dict[str, Any]:
-        """Update lightweight note metadata (notebook folder, pin, title) without touching strokes."""
+        """Update lightweight note metadata (notebook folder, pin, title, lock) without touching strokes."""
         note_dir = self.folder(note_id)
         with self._lock(note_id):
             if not note_dir.is_dir():
@@ -435,6 +439,7 @@ class NoteStore:
                 pinned=bool(pinned) if pinned is not None else bool(meta.get("pinned", False)),
                 landscape=meta["landscape"],
                 paper=meta["paper"],
+                locked=locked if locked is not None else meta["locked"],
             )
             atomic_write_json(note_dir / "note.json", new_meta)
         return self.get_meta(note_id)
@@ -497,6 +502,7 @@ class NoteStore:
                 pinned=payload.pinned if payload.pinned is not None else bool(meta.get("pinned", False)),
                 landscape=landscape,
                 paper=payload.paper if payload.paper is not None else meta["paper"],
+                locked=meta["locked"],
             )
             atomic_write_json(folder / "note.json", new_meta)
             # Removed pages go last, so a crash never leaves note.json

@@ -250,7 +250,7 @@ export class OfflineVault {
       await this._db.put({
         id: meta.id,
         meta,
-        strokes: cur?.strokes || null,
+        strokes: meta.locked ? null : cur?.strokes || null, // locked notes are never kept on the device
         dirty: false,
         isLocalOnly: false,
         deleted: false,
@@ -274,7 +274,7 @@ export class OfflineVault {
     await this._db.put({
       id,
       meta,
-      strokes: strokes || { format: 1, pages: [{ strokes: [] }] },
+      strokes: meta.locked ? null : strokes || { format: 1, pages: [{ strokes: [] }] },
       dirty: false,
       isLocalOnly: false,
       deleted: false,

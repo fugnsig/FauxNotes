@@ -33,6 +33,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Paper**: lined, grid, dotted or blank, portrait or landscape, in any colour from the colour wheel
 - **Folders inside folders**: **+ New folder** in the library, or ⋯ → Move to folder… (e.g. `Work/Projects`); plus pins and search
 - **Finger or pen**: write with either; picking up a stylus switches to pen mode, with palm rejection
+- **Lock notes with a PIN**: ⋯ → Lock note…. Locked notes show blurred in the library, and the PC won't send them to any device until the PIN is entered (Claude can still read them)
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
 - **Zero dependencies**: Python standard library only
@@ -99,6 +100,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | Port in use | Pick another port in Settings. |
 | Can't change port: notes queued | Let the **Queued** notes sync first. |
 | My finger doesn't write | A pen was used, so fingers scroll. Tap the **hand** button. |
+| Forgot the PIN for locked notes | On the PC: Settings → Locked notes → **Reset PIN**. Notes stay locked; the next one you open asks for a new PIN. |
 | Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |
 | "Changed on another device" | Choose **Load the latest** or **Keep my version**. |
 | Anything else odd | Turn on **Developer mode** in Settings and check `logs\fauxnotes.log` on the PC. |

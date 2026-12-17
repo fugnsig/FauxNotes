@@ -56,6 +56,7 @@ def save_settings(
     pin_hash: str | None = None,
     start_minimised: bool | None = None,
     dev_mode: bool | None = None,
+    note_pin_hash: str | None = None,
     path: Path = SETTINGS_PATH,
 ) -> None:
     current = load_settings(path)
@@ -69,6 +70,9 @@ def save_settings(
     effective_dev = current.get("dev_mode", False) if dev_mode is None else dev_mode
     if isinstance(effective_dev, bool) and effective_dev:
         out["dev_mode"] = True
+    effective_note_pin = current.get("note_pin_hash", "") if note_pin_hash is None else note_pin_hash
+    if isinstance(effective_note_pin, str) and effective_note_pin:
+        out["note_pin_hash"] = effective_note_pin
     atomic_write_json(path, out)
 
 
@@ -86,9 +90,14 @@ def saved_dev_mode(path: Path = SETTINGS_PATH) -> bool:
     return load_settings(path).get("dev_mode") is True
 
 
-def saved_pin_hash(path: Path = SETTINGS_PATH) -> str:
-    raw = load_settings(path).get("pin_hash")
+def saved_pin_hash(path: Path = SETTINGS_PATH, key: str = "pin_hash") -> str:
+    raw = load_settings(path).get(key)
     return raw if isinstance(raw, str) and raw.startswith("pbkdf2:") else ""
+
+
+def saved_note_pin_hash(path: Path = SETTINGS_PATH) -> str:
+    """The PIN that opens locked notes (separate from the Wi-Fi passcode)."""
+    return saved_pin_hash(path, "note_pin_hash")
 
 
 def default_port(path: Path = SETTINGS_PATH) -> int:

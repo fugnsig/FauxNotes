@@ -33,7 +33,16 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import __version__
 from .mdns import normalize_mdns_name, pick_address
 from .qr import qr_svg
-from .settings import format_url, hash_pin, save_settings, saved_pin_hash, verify_pin
+from .settings import (
+    default_mdns_name,
+    format_url,
+    hash_pin,
+    load_settings,
+    save_settings,
+    saved_note_pin_hash,
+    saved_pin_hash,
+    verify_pin,
+)
 from .store import APP_DIR, InvalidNoteId, NoteNotFound, NoteStore, RevisionConflict, StoreError
 from .tls import ca_der, ensure_certificates
 from .validation import (
@@ -53,6 +62,10 @@ MAX_SMALL_BODY = 64 * 1024
 MAX_LIVE_BODY = 256 * 1024
 REQUEST_TIMEOUT_S = 60
 SESSION_COOKIE = "pennotes_session"
+NOTES_COOKIE = "fauxnotes_notes"
+NOTE_UNLOCK_S = 10 * 60  # locked notes stay open on a device this long after their last use
+NOTE_PIN_RE = re.compile(r"^[0-9]{4,12}$")
+LIVE_CONTENT_KINDS = ("stroke-live", "stroke-end")
 
 # Fixed types: on Windows, Python's guess for .js can come from the registry
 # and be text/plain, which stops browsers running the app.
@@ -302,6 +315,7 @@ class PenNotesServer(ThreadingHTTPServer):
         pin_hash: str | None = None,
         tls_dir: Path | None = None,
         dev_mode: bool = False,
+        note_pin_hash: str | None = None,
     ) -> None:
         self.store = store
         self.static_index = build_static_index(static_dir)
@@ -315,6 +329,14 @@ class PenNotesServer(ThreadingHTTPServer):
         # parallel requests cannot brute-force a short passcode.
         self._unlock_lock = threading.Lock()
         self._failed_unlocks = 0
+        # Locked notes: one PIN for all of them, and per-device unlocks that expire.
+        self.note_pin_hash = saved_note_pin_hash() if note_pin_hash is None else note_pin_hash
+        self._note_sessions: dict[str, float] = {}
+        # Wrong note PINs have their own count, so nothing else can reset it between guesses.
+        self._note_pin_lock = threading.Lock()
+        self._note_pin_fails = 0
+        self._note_pin_blocked_until = 0.0
+        self._locked_ids: set[str] | None = None  # filled on first use; keeps live sync from reading disk
         self.events = EventHub()
         if mdns_name:
             cleaned_mdns = mdns_name.strip().lower().rstrip(".")
@@ -394,6 +416,55 @@ class PenNotesServer(ThreadingHTTPServer):
             self._failed_unlocks += 1
             time.sleep(min(0.35 * self._failed_unlocks, 5.0))
             return False
+
+    def check_note_pin(self, pin: str) -> bool:
+        """Check one guess at a time; from the 5th wrong guess in a row, refuse all guesses
+        for 1 minute, then 2, 4… up to an hour, so a 4-digit PIN takes months to guess."""
+        with self._note_pin_lock:
+            wait = self._note_pin_blocked_until - time.monotonic()
+            if wait > 0:
+                raise HttpError(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    f"too many wrong PINs: try again in {max(1, round(wait / 60))} min",
+                )
+            if self.note_pin_hash and verify_pin(pin, self.note_pin_hash):
+                self._note_pin_fails = 0
+                return True
+            self._note_pin_fails += 1
+            if self._note_pin_fails >= 5:
+                self._note_pin_blocked_until = time.monotonic() + min(60 * 2 ** (self._note_pin_fails - 5), 3600)
+            else:
+                time.sleep(0.5)
+            return False
+
+    def create_note_session(self) -> str:
+        token = secrets.token_urlsafe(32)
+        with self._sessions_lock:
+            now = time.monotonic()
+            self._note_sessions = {t: exp for t, exp in self._note_sessions.items() if exp > now}
+            self._note_sessions[token] = now + NOTE_UNLOCK_S
+        return token
+
+    def note_session_ok(self, token: str | None) -> bool:
+        """True while the device's unlock is fresh; each use extends it."""
+        if not token:
+            return False
+        with self._sessions_lock:
+            now = time.monotonic()
+            if self._note_sessions.get(token, 0.0) <= now:
+                self._note_sessions.pop(token, None)
+                return False
+            self._note_sessions[token] = now + NOTE_UNLOCK_S
+            return True
+
+    def drop_note_session(self, token: str | None) -> None:
+        with self._sessions_lock:
+            self._note_sessions.pop(token or "", None)
+
+    def locked_ids(self) -> set[str]:
+        if self._locked_ids is None:
+            self._locked_ids = {n["id"] for n in self.store.list_notes() if n.get("locked")}
+        return self._locked_ids
 
     def server_close(self) -> None:
         self.events.close()
@@ -510,6 +581,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, body, "application/json; charset=utf-8", extra_headers=extra_headers)
 
     def _session_token(self) -> str | None:
+        return self._cookie(SESSION_COOKIE)
+
+    def _cookie(self, name: str) -> str | None:
         raw = self.headers.get("Cookie")
         if not raw:
             return None
@@ -518,8 +592,27 @@ class Handler(BaseHTTPRequestHandler):
             jar.load(raw)
         except Exception:  # noqa: BLE001
             return None
-        morsel = jar.get(SESSION_COOKIE)
+        morsel = jar.get(name)
         return morsel.value if morsel is not None else None
+
+    def _from_this_pc(self) -> bool:
+        try:
+            ip = ipaddress.ip_address(self.client_address[0])
+        except ValueError:
+            return False
+        return ip.is_loopback or str(ip) in lan_addresses()
+
+    def _notes_unlocked(self) -> bool:
+        return self.server.note_session_ok(self._cookie(NOTES_COOKIE))
+
+    def _guard_locked(self, note_id: str) -> None:
+        """Refuse a locked note's content until this device has entered the note PIN."""
+        if self.server.store.get_meta(note_id).get("locked") and not self._notes_unlocked():
+            raise HttpError(HTTPStatus.LOCKED, "this note is locked", locked=True)
+
+    def _notes_cookie(self, token: str) -> dict[str, str]:
+        age = f"; Max-Age={NOTE_UNLOCK_S}" if token else "; Max-Age=0"
+        return {"Set-Cookie": f"{NOTES_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/{age}"}
 
     def _is_unlocked(self) -> bool:
         if not self.server.pin_hash:
@@ -815,6 +908,60 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
 
+        if path == "/api/locked" and method in ("GET", "HEAD"):
+            self._json(HTTPStatus.OK, {"pin_set": bool(self.server.note_pin_hash), "unlocked": self._notes_unlocked()})
+            return
+
+        if path in ("/api/locked/pin", "/api/locked/unlock") and method == "POST":
+            data = self._read_json(MAX_SMALL_BODY)
+            pin = data.get("pin", "") if isinstance(data, dict) else ""
+            if not isinstance(pin, str):
+                raise ValidationError("PIN must be text")
+            if path == "/api/locked/pin":
+                # Setting the first PIN only: changing it needs the old one, via unlock and settings.json.
+                if self.server.note_pin_hash:
+                    raise HttpError(HTTPStatus.CONFLICT, "a PIN is already set")
+                if not NOTE_PIN_RE.match(pin):
+                    raise ValidationError("PIN must be 4 to 12 digits")
+                new_hash = hash_pin(pin)
+                cur = load_settings()
+                save_settings(
+                    int(cur.get("port") or self.server.server_port),
+                    str(cur.get("mdns_name") or self.server.mdns_name or default_mdns_name()),
+                    note_pin_hash=new_hash,
+                )
+                self.server.note_pin_hash = new_hash
+            elif not self.server.note_pin_hash:
+                raise HttpError(HTTPStatus.CONFLICT, "no PIN is set yet")
+            elif not self.server.check_note_pin(pin):
+                raise HttpError(HTTPStatus.UNAUTHORIZED, "incorrect PIN", note_pin=True)
+            token = self.server.create_note_session()
+            self._json(HTTPStatus.OK, {"unlocked": True}, extra_headers=self._notes_cookie(token))
+            return
+
+        if path == "/api/locked/pin" and method == "DELETE":
+            # A forgotten PIN can be reset only at the PC, which can open the notes folder anyway.
+            if not self._from_this_pc():
+                raise HttpError(HTTPStatus.FORBIDDEN, "reset the PIN on the PC itself")
+            cur = load_settings()
+            save_settings(
+                int(cur.get("port") or self.server.server_port),
+                str(cur.get("mdns_name") or self.server.mdns_name or default_mdns_name()),
+                note_pin_hash="",
+            )
+            self.server.note_pin_hash = ""
+            self.server._note_pin_fails = 0
+            self.server._note_pin_blocked_until = 0.0
+            with self.server._sessions_lock:
+                self.server._note_sessions.clear()
+            self._json(HTTPStatus.OK, {"pin_set": False})
+            return
+
+        if path == "/api/locked/lock" and method == "POST":
+            self.server.drop_note_session(self._cookie(NOTES_COOKIE))
+            self._json(HTTPStatus.OK, {"unlocked": False}, extra_headers=self._notes_cookie(""))
+            return
+
         if path == "/api/folders":
             if method == "POST":
                 data = self._read_json(MAX_SMALL_BODY)
@@ -859,6 +1006,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
             note_id = m.group(1)
             store.folder(note_id)  # validate note id format without disk I/O
+            if note_id in self.server.locked_ids() and not self._notes_unlocked():
+                raise HttpError(HTTPStatus.LOCKED, "this note is locked", locked=True)
             ev = parse_live_event(self._read_json(MAX_LIVE_BODY))
             extra = {k: v for k, v in ev.items() if k != "kind"}
             self.server.events.publish(ev["kind"], note_id, 0, client_id=self._client_id(), extra=extra)
@@ -868,6 +1017,8 @@ class Handler(BaseHTTPRequestHandler):
         m = NOTE_RE.match(path)
         if m:
             note_id = m.group(1)
+            if method in ("GET", "HEAD", "PUT", "DELETE"):
+                self._guard_locked(note_id)
             if method in ("GET", "HEAD"):
                 meta = store.get_meta(note_id)
                 self._json(HTTPStatus.OK, {"note": meta, "strokes": store.get_strokes(note_id)})
@@ -893,7 +1044,20 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(data["pinned"], bool):
                         raise ValidationError("pinned must be true or false")
                     pinned_arg = data["pinned"]
-                updated = store.update_meta(note_id, folder=folder_arg, pinned=pinned_arg, title=title_arg)
+                locked_arg: bool | None = None
+                if "locked" in data:
+                    if not isinstance(data["locked"], bool):
+                        raise ValidationError("locked must be true or false")
+                    locked_arg = data["locked"]
+                    if locked_arg and not self.server.note_pin_hash:
+                        raise HttpError(HTTPStatus.CONFLICT, "set a PIN first")
+                    if not locked_arg:
+                        self._guard_locked(note_id)
+                updated = store.update_meta(
+                    note_id, folder=folder_arg, pinned=pinned_arg, title=title_arg, locked=locked_arg
+                )
+                if locked_arg is not None:
+                    (self.server.locked_ids().add if locked_arg else self.server.locked_ids().discard)(note_id)
                 self.server.events.publish(
                     "meta", note_id, int(updated.get("revision", 0)), client_id=self._client_id()
                 )
@@ -908,6 +1072,7 @@ class Handler(BaseHTTPRequestHandler):
 
         m = PAGE_RE.match(path)
         if m and method in ("GET", "HEAD"):
+            self._guard_locked(m.group(1))
             png = store.page_png(m.group(1), int(m.group(2)))
             if png is None:
                 raise HttpError(HTTPStatus.NOT_FOUND, "page picture not found")
@@ -916,6 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
 
         m = PDF_RE.match(path)
         if m and method in ("GET", "HEAD"):
+            self._guard_locked(m.group(1))
             pdf = store.pdf_path(m.group(1))
             if pdf is None:
                 raise HttpError(HTTPStatus.NOT_FOUND, "PDF not found")
@@ -959,6 +1125,14 @@ class Handler(BaseHTTPRequestHandler):
         with contextlib.suppress(OSError):
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
+        notes_token = self._cookie(NOTES_COOKIE)
+
+        def visible(ev: dict[str, Any]) -> bool:
+            # Strokes of a locked note go only to devices that unlocked it before connecting.
+            if ev.get("kind") not in LIVE_CONTENT_KINDS or ev.get("id") not in self.server.locked_ids():
+                return True
+            return self.server.note_session_ok(notes_token)
+
         hub = self.server.events
         connect_seq, client_count = hub.connect(device_id)
         try:
@@ -971,7 +1145,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._write_sse_event({"seq": last_seq, "kind": "resync", "clients": client_count})
                 else:
                     for ev in replay:
-                        self._write_sse_event(ev)
+                        if visible(ev):
+                            self._write_sse_event(ev)
                 self.wfile.flush()
             else:
                 last_seq = connect_seq
@@ -986,7 +1161,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._write_sse_event({"seq": last_seq, "kind": "resync", "clients": hub.subscribers})
                 elif events:
                     for ev in events:
-                        self._write_sse_event(ev)
+                        if visible(ev):
+                            self._write_sse_event(ev)
                 else:
                     self.wfile.write(b": ping\n\n")
                 self.wfile.flush()

@@ -157,6 +157,11 @@ h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 .thumb { aspect-ratio: 1240 / 1754; background: #fff; border-bottom: 1px solid var(--border); display: grid; place-items: center; overflow: hidden; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
 .thumb .icon { width: 36px; height: 36px; color: #94a3b8; }
+/* A locked note's preview is never fetched: show frosted paper with a lock instead. */
+.thumb.locked { background: repeating-linear-gradient(#f1f5f9 0 18px, #e2e8f0 18px 19px); filter: blur(0.3px); }
+.thumb.locked .icon { color: #64748b; }
+/* While the note PIN is asked for, an open note stays hidden behind the dialog. */
+body.note-pin-open #editor { filter: blur(24px); }
 .card-body { padding: 10px 12px 12px; min-width: 0; }
 .card-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-meta { margin-top: 3px; font-size: 12px; color: var(--text-2); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
