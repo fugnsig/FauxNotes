@@ -101,7 +101,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | **Delete** | Delete lasso selection |
 | **Esc** | Close menu or clear selection |
 
-- Hold still at the end of a stroke to snap it to a line, circle or rectangle.
+- Hold still at the end of a stroke to snap it to a line, circle or rectangle (turn off in Settings → Shapes).
 - The **hand** button: tap to write with your finger (using the pen switches back), tap again to lock pen only.
 - The **Clear page** button, next to Undo and Redo, wipes the page after asking; Undo brings it back.
 
@@ -114,6 +114,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | Port in use | Pick another port in Settings. |
 | Can't change port: notes queued | Let the **Queued** notes sync first. |
 | My finger doesn't write | A pen was used, so fingers scroll. Tap the **hand** button. |
+| Strokes turn into shapes when I pause | Turn off Settings → Shapes → **Snap shapes** on that device. |
 | Ink too faint or too dark | Settings → Pen pressure → **Calibrate** on that device, or **Reset** it. |
 | Forgot the PIN for locked notes | On the PC: Settings → Locked notes → **Reset PIN**. Notes stay locked; the next one you open asks for a new PIN. |
 | Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |

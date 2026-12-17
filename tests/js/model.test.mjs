@@ -888,3 +888,31 @@ test("OfflineVault: a locked note's strokes are never kept on the device", async
   await v.cacheNote("n1", { ...meta, locked: true }, strokes);
   assert.equal((await v.getNote("n1")).strokes, null);
 });
+
+test("a wobbly circle never snaps to a rectangle; a shaky rectangle still does", () => {
+  let seed = 7;
+  const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let trial = 0; trial < 200; trial++) {
+    // Uneven radius, lopsided, a little over- or under-closed: how a quick hand circle looks.
+    const cx = 300, cy = 300, rx = 60 + r() * 80, ry = rx * (0.8 + r() * 0.4);
+    const k = 2 + Math.floor(r() * 3), amp = 0.06 + r() * 0.12, ph = r() * 6;
+    const turn = Math.PI * 2 * (0.93 + r() * 0.12);
+    const pts = Array.from({ length: 60 }, (_, i) => {
+      const a = ph + (i / 59) * turn;
+      const wob = 1 + amp * Math.sin(k * a + ph) + (r() - 0.5) * 0.06;
+      return [cx + Math.cos(a) * rx * wob, cy + Math.sin(a) * ry * wob, 0.5];
+    });
+    assert.notEqual(detectShape(pts)?.kind, "rectangle", `trial ${trial}`);
+  }
+  for (let trial = 0; trial < 100; trial++) {
+    const w = 80 + r() * 200, h = 80 + r() * 200, j = () => (r() - 0.5) * 8;
+    const c = [[100, 100], [100 + w, 100], [100 + w, 100 + h], [100, 100 + h], [100, 100]];
+    const pts = [];
+    for (let e = 0; e < 4; e++) for (let i = 0; i < 12; i++) {
+      const t = i / 12;
+      pts.push([c[e][0] + (c[e + 1][0] - c[e][0]) * t + j(), c[e][1] + (c[e + 1][1] - c[e][1]) * t + j(), 0.5]);
+    }
+    pts.push([100 + j(), 100 + j(), 0.5]);
+    assert.equal(detectShape(pts)?.kind, "rectangle", `trial ${trial}`);
+  }
+});

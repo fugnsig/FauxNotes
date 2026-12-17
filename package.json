@@ -1,6 +1,6 @@
 {
   "name": "fauxnotes",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "Browser-side tests for FauxNotes. Not needed to run the app.",
   "type": "module",

@@ -64,6 +64,7 @@ const state = {
   strokeHadPressure: false,
   stroke: null,
   lastPressure: null,
+  lastPenDown: 0, // when the pen last touched down, for developer-mode idle notes
   lastErase: null,
   pan: null,
   touches: new Map(),
@@ -89,6 +90,7 @@ const state = {
   offlinePollTimer: null,
   followRemote: prefs.followRemote,
   installPrompt: prefs.installPrompt,
+  shapeSnap: prefs.shapeSnap,
   penCalibration: prefs.penCalibration, // this device's light and firm stylus pressure, or null
   installDismissed: false,
   deferredInstall: null,
@@ -126,6 +128,7 @@ function loadPrefs() {
     followRemote: true,
     eraserMode: "precision",
     installPrompt: true,
+    shapeSnap: true,
     penCalibration: null,
   };
   try {
@@ -147,6 +150,7 @@ function loadPrefs() {
       followRemote: typeof p.followRemote === "boolean" ? p.followRemote : d.followRemote,
       eraserMode: p.eraserMode === "stroke" || p.eraserMode === "precision" ? p.eraserMode : d.eraserMode,
       installPrompt: typeof p.installPrompt === "boolean" ? p.installPrompt : d.installPrompt,
+      shapeSnap: typeof p.shapeSnap === "boolean" ? p.shapeSnap : d.shapeSnap,
       penCalibration: validCalibration(p.penCalibration),
     };
   } catch {
@@ -172,6 +176,7 @@ function savePrefs() {
       followRemote: state.followRemote,
       eraserMode: state.eraserMode,
       installPrompt: state.installPrompt,
+      shapeSnap: state.shapeSnap,
       penCalibration: state.penCalibration,
     }));
   } catch { /* storage full or disabled: preferences are optional */ }
@@ -1329,6 +1334,13 @@ function onPointerDown(e) {
   if (!m) return;
   const now = Date.now();
   if (e.pointerType === "pen") {
+    if (state.devMode) {
+      // Tells "the app never got the pen" (stylus or tablet asleep) apart from "the app ignored it".
+      const idle = state.lastPenDown ? Math.round((now - state.lastPenDown) / 1000) : null;
+      if (idle === null || idle >= 60) devReport(`pen down after ${idle === null ? "page load" : `${idle}s`} p=${e.pressure} tool=${state.tool}`);
+      if (state.activePointer !== null) devReport(`pen down ignored: ${state.activePointerType} pointer ${state.activePointer} still active`);
+    }
+    state.lastPenDown = now;
     notePenActivity();
     // If a stray touch stroke started just before the pen touched down, drop it so the pen wins.
     if (state.activePointer !== null && state.activePointerType === "touch") {
@@ -1366,7 +1378,10 @@ function onPointerDown(e) {
   e.preventDefault();
   if (!state.canvasRect) refreshCanvasRect();
   const [x, y] = toPage(e);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    if (state.devMode) devReport(`${e.pointerType} down ignored: no page position`);
+    return;
+  }
   const isEraserEnd = e.button === 5 || (e.buttons & 32) === 32;
   state.activeTool = isEraserEnd ? "eraser" : state.tool;
   state.activePointer = e.pointerId;
@@ -1415,7 +1430,7 @@ function onPointerDown(e) {
 
 function scheduleShapeSnap() {
   clearTimeout(state.shapeTimer);
-  if (state.shapeSnapped || !state.stroke || state.stroke.points.length < 5) return;
+  if (!state.shapeSnap || state.shapeSnapped || !state.stroke || state.stroke.points.length < 5) return;
   state.shapeTimer = setTimeout(() => {
     if (!state.stroke || state.shapeSnapped) return;
     const snapped = detectShape(state.stroke.points);
@@ -2721,6 +2736,7 @@ async function openSettingsDialog() {
   $("#settings-pin").value = "";
   const installCb = $("#settings-install-prompt");
   if (installCb) installCb.checked = state.installPrompt;
+  $("#settings-shape-snap").checked = state.shapeSnap;
   try {
     const info = await api("GET", "/api/settings");
     $("#settings-port").value = String(info.port || 8008);
@@ -3301,6 +3317,10 @@ function wire() {
       e.target.checked = !e.target.checked;
       toast(`Couldn't change developer mode: ${err.message}`, { error: true });
     }
+  });
+  $("#settings-shape-snap").addEventListener("change", (e) => {
+    state.shapeSnap = e.target.checked;
+    savePrefs();
   });
   $("#settings-install-prompt").addEventListener("change", (e) => {
     state.installPrompt = e.target.checked;

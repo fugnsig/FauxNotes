@@ -807,7 +807,15 @@ export function detectShape(points) {
   rectErr /= points.length;
   const rectNorm = rectErr / Math.min(w, h);
 
-  if (ellipseErr <= 0.17 && ellipseErr <= rectNorm * 1.15) {
+  // A rectangle actually reaches all four corners of its box. A circle never does (it passes
+  // about a fifth of the size away), however wobbly it is, so this tells the two apart.
+  const reach = Math.max(10, Math.min(w, h) * 0.12);
+  const reachesCorners = [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]].every(([qx, qy]) =>
+    points.some(([x, y]) => Math.hypot(x - qx, y - qy) <= reach),
+  );
+  const isRect = reachesCorners && rectErr <= Math.max(16, Math.min(w, h) * 0.14);
+
+  if (reachesCorners ? ellipseErr <= 0.17 && ellipseErr <= rectNorm * 1.15 : ellipseErr <= 0.24) {
     const isCircle = rx / ry >= 0.82 && rx / ry <= 1.22;
     const radX = isCircle ? (rx + ry) / 2 : rx;
     const radY = isCircle ? (rx + ry) / 2 : ry;
@@ -820,7 +828,7 @@ export function detectShape(points) {
     return { kind: isCircle ? "circle" : "ellipse", points: snapped };
   }
 
-  if (rectErr <= Math.max(16, Math.min(w, h) * 0.14)) {
+  if (isRect) {
     const corners = [
       [minX, minY],
       [maxX, minY],
