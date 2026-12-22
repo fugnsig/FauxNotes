@@ -3,10 +3,10 @@
 // (with an in-memory backend option for Node unit & fuzz tests).
 
 const DB_NAME = "fauxnotes-vault";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "notes";
+const STROKES_STORE = "strokes"; // kept apart, so listing the library never loads every note's ink
 const LOCAL_PREFIX = "local-";
-export const MAX_CACHED_STROKES = 50;
 
 export function isLocalNoteId(id) {
   return typeof id === "string" && id.startsWith(LOCAL_PREFIX);
@@ -138,6 +138,11 @@ export function makeLocalNoteId() {
   return `${LOCAL_PREFIX}${ts}-${rand}`;
 }
 
+/** A record without its strokes, as getAll returns it. */
+function toRow({ strokes, ...row }) {
+  return { ...row, hasStrokes: Boolean(strokes) };
+}
+
 /** In-memory Map backend implementing the same async store interface as IndexedDB. */
 export class MemoryVaultBackend {
   constructor() {
@@ -154,7 +159,7 @@ export class MemoryVaultBackend {
     this._map.delete(id);
   }
   async getAll() {
-    return [...this._map.values()].map((v) => structuredClone(v));
+    return [...this._map.values()].map((v) => structuredClone(toRow(v)));
   }
 }
 
@@ -179,7 +184,18 @@ class IndexedDbBackend {
           if (!db.objectStoreNames.contains(STORE_NAME)) {
             db.createObjectStore(STORE_NAME, { keyPath: "id" });
           }
+          const strokes = db.createObjectStore(STROKES_STORE);
+          // Version 1 kept the strokes inside each note's record.
+          req.transaction.objectStore(STORE_NAME).openCursor().onsuccess = (e) => {
+            const cursor = e.target.result;
+            if (!cursor) return;
+            if (cursor.value.strokes) strokes.put(cursor.value.strokes, cursor.value.id);
+            cursor.update(toRow(cursor.value));
+            cursor.continue();
+          };
         };
+        // An older version of the app is still open in another tab and holds the database.
+        req.onblocked = () => window.dispatchEvent(new Event("vault-blocked"));
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => {
           this._fallback = new MemoryVaultBackend();
@@ -196,35 +212,41 @@ class IndexedDbBackend {
     const db = await this._open();
     if (!db) return null;
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, mode);
-      const store = tx.objectStore(STORE_NAME);
-      const req = fn(store);
-      req.onsuccess = () => resolve(req.result ?? null);
-      req.onerror = () => reject(req.error);
+      const tx = db.transaction([STORE_NAME, STROKES_STORE], mode);
+      const reqs = fn(tx.objectStore(STORE_NAME), tx.objectStore(STROKES_STORE));
+      // Only a completed transaction is really saved; a full disk aborts it after the requests succeed.
+      tx.oncomplete = () => resolve(reqs.map((r) => r.result ?? null));
+      tx.onabort = () => reject(tx.error || new Error("Storage transaction failed"));
     });
   }
   async get(id) {
     const db = await this._open();
     if (!db) return this._fallback.get(id);
-    return this._tx("readonly", (s) => s.get(id));
+    const [row, strokes] = await this._tx("readonly", (n, s) => [n.get(id), s.get(id)]);
+    return row && { ...row, strokes };
   }
   async put(record) {
     const db = await this._open();
     if (!db) return this._fallback.put(record);
-    await this._tx("readwrite", (s) => s.put(record));
+    await this._tx("readwrite", (n, s) => [
+      n.put(toRow(record)), record.strokes ? s.put(record.strokes, record.id) : s.delete(record.id),
+    ]);
   }
   async delete(id) {
     const db = await this._open();
     if (!db) return this._fallback.delete(id);
-    await this._tx("readwrite", (s) => s.delete(id));
+    await this._tx("readwrite", (n, s) => [n.delete(id), s.delete(id)]);
   }
+  /** Every record without its strokes (see `hasStrokes`); get() returns them. */
   async getAll() {
     const db = await this._open();
     if (!db) return this._fallback.getAll();
-    const res = await this._tx("readonly", (s) => s.getAll());
-    return Array.isArray(res) ? res : [];
+    const [rows] = await this._tx("readonly", (n) => [n.getAll()]);
+    return rows || [];
   }
 }
+
+const isPending = (r) => Boolean(r.dirty || r.isLocalOnly || r.deleted);
 
 function isoNow() {
   return new Date().toISOString();
@@ -245,12 +267,14 @@ export class OfflineVault {
     for (const meta of serverNotes) {
       if (!meta || typeof meta.id !== "string") continue;
       serverIds.add(meta.id);
-      const cur = byId.get(meta.id);
-      if (cur && (cur.dirty || cur.deleted || cur.isLocalOnly)) continue;
+      const row = byId.get(meta.id);
+      if (row && (row.dirty || row.deleted || row.isLocalOnly || JSON.stringify(row.meta) === JSON.stringify(meta))) continue;
+      const cur = row && (await this._db.get(meta.id));
       await this._db.put({
         id: meta.id,
         meta,
         strokes: meta.locked ? null : cur?.strokes || null, // locked notes are never kept on the device
+        strokesRevision: cur?.strokesRevision,
         dirty: false,
         isLocalOnly: false,
         deleted: false,
@@ -275,31 +299,21 @@ export class OfflineVault {
       id,
       meta,
       strokes: meta.locked ? null : strokes || { format: 1, pages: [{ strokes: [] }] },
+      strokesRevision: meta.revision,
       dirty: false,
       isLocalOnly: false,
       deleted: false,
       updatedAt: Date.now(),
     });
-    await this.pruneCleanStrokes();
   }
 
-  /**
-   * LRU storage bound: keep full strokes for all dirty/offline notes plus the
-   * most recently opened `maxCached` clean notes; strip strokes (keeping meta)
-   * from older clean entries so tablet storage never creeps indefinitely.
-   */
-  async pruneCleanStrokes(maxCached = MAX_CACHED_STROKES) {
+  /** Ids of unlocked notes whose strokes aren't on this device yet, or are older than the PC's. */
+  async notesToDownload() {
     const all = await this._db.getAll();
-    const cleanWithStrokes = all
-      .filter((r) => !r.dirty && !r.isLocalOnly && !r.deleted && r.strokes)
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    if (cleanWithStrokes.length <= maxCached) return 0;
-    let pruned = 0;
-    for (const rec of cleanWithStrokes.slice(maxCached)) {
-      await this._db.put({ ...rec, strokes: null });
-      pruned++;
-    }
-    return pruned;
+    return all
+      .filter((r) => !r.dirty && !r.isLocalOnly && !r.deleted && !r.meta?.locked
+        && !(r.hasStrokes && r.strokesRevision === r.meta?.revision))
+      .map((r) => r.id);
   }
 
   /** Create a brand new note while offline. */
@@ -428,14 +442,14 @@ export class OfflineVault {
 
   async getPendingNotes() {
     const all = await this._db.getAll();
-    return all
-      .filter((r) => r.dirty || r.isLocalOnly || r.deleted)
-      .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+    const rows = all.filter(isPending).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+    const pending = [];
+    for (const row of rows) pending.push(await this._db.get(row.id));
+    return pending.filter(Boolean);
   }
 
   async getPendingCount() {
-    const pending = await this.getPendingNotes();
-    return pending.length;
+    return (await this._db.getAll()).filter(isPending).length;
   }
 
   /** Mark a note synced after pushing to the PC (handling ID promotion for offline-created notes). */
@@ -452,6 +466,7 @@ export class OfflineVault {
         id: newId,
         meta: { ...meta, offline_pending: false },
         strokes: strokes || null,
+        strokesRevision: meta.revision,
         dirty: false,
         isLocalOnly: false,
         deleted: false,

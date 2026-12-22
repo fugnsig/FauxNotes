@@ -1,12 +1,18 @@
 // FauxNotes - the browser app. Library of notes plus the pen editor.
-import { api, ApiError, CLIENT_ID, DEVICE_ID, NetworkError, onApiFailure, sendLive } from "./api.js";
+import { api, ApiError, CLIENT_ID, DEVICE_ID, NetworkError, onApiFailure, pcReachable, sendLive } from "./api.js";
 import {
-  cleanStroke, deglitchStrokeStart, drawPage, drawOcrPage, drawSegment, drawStroke,
-  hexToHsv, hsvToHex, makeStrokeId, normalizeHex, pageInkBounds, pageSize, pinchFrame, prepare, stepZoom, touchPolicy, roundPoint, normalisePressure,
-  segmentCount, smoothPoint, strokeInLasso, selectionBounds, translateStroke, detectShape, widthAt, pressureCalibration,
+  changedBounds, cleanStroke, deglitchStrokeStart, drawPage, drawPageArea, drawSegment, drawStroke, finalSegments,
+  hexToHsv, hsvToHex, joinAreas, makeStrokeId, normalizeHex, pageSize, pinchFrame, pixelArea, prepare, stepZoom, touchPolicy,
+  roundPoint, normalisePressure, learnHand, segmentCount, settlePoint, smoothPoint, strokeBounds, strokeInLasso, selectionBounds,
+  detectShape, isHovering, pressureCalibration,
 } from "./ink.js";
+import { PaperGrain } from "./grain.js";
 import { NoteModel, cleanFolderPath, folderView, modelFromDraft } from "./model.js";
 import { installInstructions, isLocalNoteId, isMobileOrTabletDevice, isStandaloneMode, shouldShowInstallPrompt, vault } from "./offline.js";
+import { buildPdf } from "./pdf.js";
+import { drawPicture, encodePicture, pagePictures } from "./pictures.js";
+import { PenLift } from "./predict.js";
+import { WetInk } from "./wet.js";
 
 const $ = (sel) => document.querySelector(sel);
 const COLORS = [
@@ -25,6 +31,13 @@ const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5]; // 1 = page fills the width
 const ERASER_RADIUS = 16;
 const MIN_POINT_GAP = 0.8;
 const PAN_DEADZONE = 12;
+const PEN_LIFT_MS = 60; // hovering for this long means the pen left the paper
+// Like a ballpoint, a pen needs a little force before it leaves ink. An S Pen held just above the
+// glass reports touches of 0.002 to 0.004; real strokes land at 0.12 or more.
+const MIN_INK_PRESSURE = 0.05;
+const LANDING_MS = 150; // pressing this soon after a light landing starts the stroke where the pen landed
+const GLITCH_MS = 20; // a spike at the start of a stroke is a sensor glitch only if no hand could be that quick
+const WRITE_ON = 16; // moving this far (page units) after a held shape snapped means it was a pause in writing
 const PEN_COOLDOWN_MS = 700;
 const SAVE_DELAY = 1200;
 const SAVE_MAX_WAIT = 15000;
@@ -53,15 +66,22 @@ const state = {
   committedDirty: true,
   rafId: 0,
   drawnSegs: 0,
-  predictedRect: null,
-  predictedPoints: [],
+  tipRect: null, // canvas area of the live stroke's tip, which is drawn anew every time
+  liveRect: null, // canvas area this stroke has touched so far
+  shown: null, // what committedCanvas shows: { page, background, tint, strokes }
+  liftedSel: null, // the drag whose selected ink committedCanvas leaves out
+  overlaid: null, // area of the visible canvas that also shows a selection, a lasso, someone else's pen or the highlighter
+  pxSize: 1, // CSS pixels per canvas pixel
+  settleBy: 0, // how far off this pen's positions can be because the browser rounds them, in page units
   usedRawUpdate: false,
   activePointer: null,
   activePointerType: null,
   activeTool: null,
   lastPenAt: 0,
-  strokeStartTime: 0,
-  strokeHadPressure: false,
+  pendingPen: null, // { id, landed } for a pen reported down but not pressed yet; landed: its light touch, if any
+  downAt: 0, // event time at which the active pointer landed
+  hoverSince: null, // when the active pointer started hovering, if its pointerup got lost
+  strokeTiming: null, // developer mode: how the current stroke's events arrive
   stroke: null,
   lastPressure: null,
   lastPenDown: 0, // when the pen last touched down, for developer-mode idle notes
@@ -74,6 +94,8 @@ const state = {
   shapeTimer: null,
   shapeLastPt: null,
   shapeSnapped: false,
+  shapeRaw: null, // the writing a snapped shape replaced
+  shapeRefused: false, // the pen wrote on after a snap, so this stroke is writing
   pageStripOpen: false,
   activeFolder: "",
   eventSource: null,
@@ -91,7 +113,10 @@ const state = {
   followRemote: prefs.followRemote,
   installPrompt: prefs.installPrompt,
   shapeSnap: prefs.shapeSnap,
+  ballpoint: prefs.ballpoint, // ink breaks up on the paper's grain
   penCalibration: prefs.penCalibration, // this device's light and firm stylus pressure, or null
+  penHand: prefs.penHand, // the pressure usually written with on this device: see learnHand
+  pressures: [], // as the pen reported them for this stroke
   installDismissed: false,
   deferredInstall: null,
   remoteLive: new Map(),
@@ -129,7 +154,9 @@ function loadPrefs() {
     eraserMode: "precision",
     installPrompt: true,
     shapeSnap: true,
+    ballpoint: true,
     penCalibration: null,
+    penHand: null,
   };
   try {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
@@ -151,7 +178,9 @@ function loadPrefs() {
       eraserMode: p.eraserMode === "stroke" || p.eraserMode === "precision" ? p.eraserMode : d.eraserMode,
       installPrompt: typeof p.installPrompt === "boolean" ? p.installPrompt : d.installPrompt,
       shapeSnap: typeof p.shapeSnap === "boolean" ? p.shapeSnap : d.shapeSnap,
+      ballpoint: typeof p.ballpoint === "boolean" ? p.ballpoint : d.ballpoint,
       penCalibration: validCalibration(p.penCalibration),
+      penHand: p.penHand?.usual > 0 && p.penHand.usual <= 1 && p.penHand.strokes > 0 ? p.penHand : d.penHand,
     };
   } catch {
     return d;
@@ -177,7 +206,9 @@ function savePrefs() {
       eraserMode: state.eraserMode,
       installPrompt: state.installPrompt,
       shapeSnap: state.shapeSnap,
+      ballpoint: state.ballpoint,
       penCalibration: state.penCalibration,
+      penHand: state.penHand,
     }));
   } catch { /* storage full or disabled: preferences are optional */ }
 }
@@ -294,8 +325,19 @@ async function showLibrary(seq = state.navSeq) {
 
 async function loadLibrary(seq = state.navSeq) {
   $("#library-error").hidden = true;
+  let waiting = true;
+  // Show this device's copy if the PC doesn't answer at once.
+  const showLocal = setTimeout(async () => {
+    const notes = await vault.listNotes();
+    if (!waiting || seq !== state.navSeq || !notes.length) return;
+    state.libraryNotes = notes;
+    renderLibrary();
+  }, pcReachable ? 400 : 0);
   try {
-    const data = await api("GET", "/api/notes", undefined, { timeout: 8000 });
+    const data = await api("GET", "/api/notes", undefined, { timeout: 8000 }).finally(() => {
+      waiting = false;
+      clearTimeout(showLocal);
+    });
     if (seq !== state.navSeq) return;
     const serverNotes = Array.isArray(data?.notes) ? data.notes : [];
     // The PC keeps the empty folders; this device keeps a copy to show them offline.
@@ -308,6 +350,7 @@ async function loadLibrary(seq = state.navSeq) {
     renderLibrary();
     await refreshPendingCount();
     if (state.pendingSync > 0) syncOfflineQueue();
+    downloadNotes();
   } catch (err) {
     if (seq !== state.navSeq) return;
     if (err instanceof ApiError && err.status === 401) {
@@ -327,6 +370,28 @@ async function loadLibrary(seq = state.navSeq) {
     $("#no-results").hidden = true;
     $("#library-error").hidden = false;
     toast(err.message, { error: true });
+  }
+}
+
+/** Keep every unlocked note's strokes on a tablet or phone, so all of them open without the PC. */
+async function downloadNotes() {
+  if (state.downloading || !isMobileOrTabletDevice()) return;
+  state.downloading = true;
+  try {
+    for (const id of await vault.notesToDownload()) {
+      if (state.model?.id === id) continue; // the open note saves itself
+      try {
+        const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`);
+        if (state.model?.id !== id) await vault.cacheNote(id, data.note, data.strokes);
+      } catch (err) {
+        // One bad note shouldn't stop the rest; a lost PC, a passcode or full storage does.
+        if (!(err instanceof ApiError) || err.status === 401) throw err;
+      }
+    }
+  } catch (err) {
+    devReport(`offline download stopped: ${err.name}: ${err.message}`);
+  } finally {
+    state.downloading = false;
   }
 }
 
@@ -373,12 +438,20 @@ function folderCard(f) {
 
 async function updateFolders(method, url, body) {
   try {
-    const res = await api(method, url, body);
+    const res = await api(method, url, body, { timeout: 8000, hasFallback: method === "POST" });
     state.emptyFolders = res.folders.map(cleanFolderPath).filter(Boolean);
     savePrefs();
     return true;
   } catch (err) {
-    toast(err instanceof NetworkError ? "Connect to your PC to change folders." : err.message, { error: true });
+    if (err instanceof NetworkError && method === "POST") {
+      // shortcut: the PC never hears of a folder made offline, so it lasts only if a note is moved in
+      // before the next sync; queue folder changes if that ever matters.
+      state.emptyFolders.push(cleanFolderPath(body.path));
+      savePrefs();
+      toast("Folder added on this device. Move a note into it to keep it.");
+      return true;
+    }
+    toast(err instanceof NetworkError ? "Connect to your PC to remove folders." : err.message, { error: true });
     return false;
   } finally {
     renderLibrary();
@@ -443,12 +516,39 @@ function renderNotebookBar() {
   bar.replaceChildren(...chips);
 }
 
+/** Draw card previews from this device's strokes, only for cards that are scrolled into view. */
+const localThumbs = new WeakMap(); // thumb element -> note id
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    thumbObserver.unobserve(target);
+    drawLocalThumb(target, localThumbs.get(target)).catch(() => {});
+  }
+}, { rootMargin: "200px" });
+
+async function drawLocalThumb(thumb, id) {
+  const { meta, strokes } = (await vault.getNote(id)) || {};
+  if (!strokes?.pages?.length) return;
+  const full = drawPicture({ ...meta, page: strokes.pages[0] });
+  const small = document.createElement("canvas");
+  small.width = 360;
+  small.height = Math.round((360 * full.height) / full.width);
+  small.getContext("2d").drawImage(full, 0, 0, small.width, small.height);
+  thumb.replaceChildren(small);
+}
+
+function useLocalThumb(thumb, id) {
+  thumb.replaceChildren(icon("logo"));
+  localThumbs.set(thumb, id);
+  thumbObserver.observe(thumb);
+}
+
 function noteCard(n) {
   const thumb = el("div", { class: n.locked ? "thumb locked" : "thumb" });
   if (n.locked) {
     thumb.append(icon("lock"));
-  } else if (isLocalNoteId(n.id)) {
-    thumb.append(icon("logo"));
+  } else if (isLocalNoteId(n.id) || n.offline_pending || !pcReachable) {
+    useLocalThumb(thumb, n.id);
   } else {
     const img = el("img", {
       alt: "",
@@ -456,7 +556,7 @@ function noteCard(n) {
       decoding: "async",
       src: `/api/notes/${encodeURIComponent(n.id)}/pages/1.png?r=${encodeURIComponent(n.revision ?? 0)}`,
     });
-    img.addEventListener("error", () => thumb.replaceChildren(icon("logo")), { once: true });
+    img.addEventListener("error", () => useLocalThumb(thumb, n.id), { once: true });
     thumb.append(img);
   }
   const pages = Number(n.page_count) || 1;
@@ -482,7 +582,7 @@ function noteCard(n) {
           renderLibrary();
           return;
         }
-        await api("PATCH", `/api/notes/${encodeURIComponent(n.id)}`, { pinned: !n.pinned });
+        await api("PATCH", `/api/notes/${encodeURIComponent(n.id)}`, { pinned: !n.pinned }, { timeout: 8000, hasFallback: true });
         await loadLibrary();
       } catch (err) {
         if (err instanceof NetworkError) {
@@ -512,7 +612,7 @@ function noteCard(n) {
 async function newNote() {
   const folder = state.activeFolder && state.activeFolder !== "__pinned__" ? state.activeFolder : "";
   try {
-    const meta = await api("POST", "/api/notes", { title: "", folder }, { timeout: 6000 });
+    const meta = await api("POST", "/api/notes", { title: "", folder }, { timeout: 6000, hasFallback: true });
     await vault.cacheNote(meta.id, meta, { format: 1, pages: [{ strokes: [] }] });
     location.hash = `#/note/${meta.id}`;
   } catch (err) {
@@ -542,7 +642,7 @@ async function deleteNote(id, title) {
       await refreshPendingCount();
       toast("Offline note deleted");
     } else {
-      await withNotePin(() => api("DELETE", `/api/notes/${encodeURIComponent(id)}`));
+      await withNotePin(() => api("DELETE", `/api/notes/${encodeURIComponent(id)}`, undefined, { timeout: 8000, hasFallback: true }));
       await vault.markSynced(id, { deleted: true });
       clearBackup(id);
       toast("Note moved to the trash folder");
@@ -576,17 +676,23 @@ async function deleteNote(id, title) {
 const canvas = $("#canvas");
 const ctx = canvas.getContext("2d", { desynchronized: true, alpha: false });
 const committedCanvas = document.createElement("canvas");
-const committedCtx = committedCanvas.getContext("2d", { alpha: false });
+// Pages are drawn in plain memory and only copied to the screen, so they take as long, and look the same, whatever
+// the graphics chip: on one tablet, the first page of grained ink drawn on the chip took five seconds.
+const committedCtx = committedCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
+const patch = document.createElement("canvas").getContext("2d", { alpha: false, willReadFrequently: true });
 const stage = $("#stage");
 const paper = $("#paper");
 const eraserCursor = $("#eraser-cursor");
+// Chrome puts canvas ink straight on the screen (desynchronized). Other browsers don't, and are much faster
+// with the live ink on its own small canvas.
+const wet = ctx.getContextAttributes?.().desynchronized === true ? null : new WetInk(paper, committedCtx, (area) => {
+  showPage(area);
+  if (state.overlaid) redraw(false); // what lay over the page there has to go back on top
+});
+if (wet) setInterval(() => { if (state.model && !document.hidden) wet.wake(); }, 1000);
+const grain = new PaperGrain();
+const GRAIN_SCALE = 0.9; // canvas pixels per page unit; on a coarser canvas grain only looks like dirt
 
-// W3C Delegated Ink Trail API (Chrome / Android Chrome / Edge): lets the OS/GPU
-// display compositor render the final hardware ink trail ahead of the canvas.
-let inkPresenter = null;
-if (typeof navigator !== "undefined" && navigator.ink && typeof navigator.ink.requestPresenter === "function") {
-  navigator.ink.requestPresenter({ presentationArea: canvas }).then((p) => { inkPresenter = p; }).catch(() => {});
-}
 const HAS_POINTER_RAW = typeof window !== "undefined" && "onpointerrawupdate" in window;
 
 function refreshCanvasRect() {
@@ -638,7 +744,8 @@ async function openNote(id, seq = state.navSeq) {
     if (cached) model = modelFromDraft(cached);
   } else {
     try {
-      const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`, undefined, { timeout: 8000 });
+      const hasFallback = Boolean(cached?.strokes);
+      const data = await api("GET", `/api/notes/${encodeURIComponent(id)}`, undefined, { timeout: hasFallback ? 3000 : 8000, hasFallback });
       if (seq !== state.navSeq) return;
       await vault.cacheNote(id, data.note, data.strokes);
       state.noteLocked = Boolean(data.note.locked);
@@ -675,11 +782,10 @@ async function openNote(id, seq = state.navSeq) {
         model = modelFromDraft(cached);
         state.liveStatus = "offline";
         updateLiveUi();
-        toast("Opened offline copy - edits will sync when back on your PC's Wi-Fi.");
       } else if (!backup) {
         const msg = cached?.meta?.locked
           ? "Locked notes open only when your PC is reachable."
-          : "Offline: this note hasn't been opened on this device yet.";
+          : "This note hasn't been copied to this device yet. Open FauxNotes near your PC once.";
         toast(err instanceof NetworkError ? msg : err.message, { error: true });
         location.hash = "#/";
         return;
@@ -711,9 +817,15 @@ async function leaveEditor() {
   clearTimeout(state.saveTimer);
   if (m.hasUnsaved()) {
     writeBackup(m);
-    // Try to save, but never keep the user waiting long: anything not saved
-    // stays in the tablet's safety copy and is restored when the note opens.
-    await Promise.race([saveNow({ immediate: true }), new Promise((r) => setTimeout(r, 4000))]);
+    if (!pcReachable) {
+      // No PC to wait for: keep the draft here; the offline queue uploads it later.
+      await saveDraft(m);
+      await refreshPendingCount();
+    } else {
+      // Try to save, but never keep the user waiting long: anything not saved
+      // stays in the tablet's safety copy and is restored when the note opens.
+      await Promise.race([saveNow({ immediate: true }), new Promise((r) => setTimeout(r, 4000))]);
+    }
   }
   state.model = null;
   state.firstUnsavedAt = 0;
@@ -736,7 +848,7 @@ async function askNotePin() {
   await state.relocking;
   let st = null;
   try {
-    st = await api("GET", "/api/locked");
+    st = await api("GET", "/api/locked", undefined, { timeout: 8000 });
   } catch {
     // Let the dialog report it if the PC is unreachable.
   }
@@ -879,6 +991,8 @@ function layoutCanvas() {
   committedCanvas.width = canvas.width;
   committedCanvas.height = canvas.height;
   state.scale = canvas.width / pageW;
+  state.pxSize = cssW / canvas.width;
+  state.shown = state.overlaid = null; // resizing wiped both canvases
   refreshCanvasRect();
   state.committedDirty = true;
   renderFrame();
@@ -890,29 +1004,22 @@ function clearSelection() {
   $("#selection-bar").hidden = true;
 }
 
-function canFastInk() {
-  return (
-    !state.committedDirty &&
-    !state.selection &&
-    !state.lassoPath &&
-    state.remoteLive.size === 0 &&
-    Boolean(state.stroke) &&
-    !(state.stroke.alpha && state.stroke.alpha < 1)
-  );
+/** The stroke being written, if it is pen ink. (The highlighter is see-through, so it is always drawn whole.) */
+function livePen() {
+  const s = state.stroke;
+  return s && !(s.alpha && s.alpha < 1) ? s : null;
 }
 
-/** Paint active pen ink synchronously to the desynchronised front buffer (zero rAF wait). */
+function canFastInk() {
+  return !state.committedDirty && Boolean(livePen())
+    && (Boolean(wet) || !(state.overlaid || state.selection || state.lassoPath || state.remoteLive.size));
+}
+
+/** Paint active pen ink synchronously (zero rAF wait). */
 function flushInkNow() {
   if (!state.model) return;
-  if (canFastInk()) {
-    if (state.rafId) {
-      cancelAnimationFrame(state.rafId);
-      state.rafId = 0;
-    }
-    renderFrame();
-  } else {
-    redraw(false);
-  }
+  if (canFastInk()) paintLiveInk();
+  else redraw(false);
 }
 
 function redraw(committed = true) {
@@ -920,7 +1027,7 @@ function redraw(committed = true) {
   if (committed) {
     state.committedDirty = true;
     state.drawnSegs = 0;
-    state.predictedRect = null;
+    state.tipRect = null;
   }
   if (state.rafId) return;
   state.rafId = requestAnimationFrame(() => {
@@ -929,129 +1036,147 @@ function redraw(committed = true) {
   });
 }
 
-function restorePredictedRect() {
-  const r = state.predictedRect;
+function restoreTip() {
+  const r = state.tipRect;
   if (!r) return;
-  state.predictedRect = null;
-  if (r.sw > 0 && r.sh > 0) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(committedCanvas, r.sx, r.sy, r.sw, r.sh, r.sx, r.sy, r.sw, r.sh);
-  }
+  state.tipRect = null;
+  showPage(r);
 }
 
-function rectForPoints(pts, strokeSize) {
-  if (!pts.length) return null;
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const [x, y] of pts) {
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
+/**
+ * Copy an area of the finished page to the screen. Browsers may send a whole canvas to the graphics chip however
+ * little of it is drawn, so a small area goes by way of a small canvas.
+ */
+function showPage({ x, y, w, h }) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (w * h * 4 > canvas.width * canvas.height) {
+    ctx.drawImage(committedCanvas, x, y, w, h, x, y, w, h);
+    return;
   }
-  const pad = Math.ceil((strokeSize * 1.4 + 4) * state.scale);
-  const sx = Math.max(0, Math.floor(minX * state.scale) - pad);
-  const sy = Math.max(0, Math.floor(minY * state.scale) - pad);
-  const ex = Math.min(canvas.width, Math.ceil(maxX * state.scale) + pad);
-  const ey = Math.min(canvas.height, Math.ceil(maxY * state.scale) + pad);
-  if (ex <= sx || ey <= sy) return null;
-  return { sx, sy, sw: ex - sx, sh: ey - sy };
+  patch.canvas.width = w;
+  patch.canvas.height = h;
+  patch.drawImage(committedCanvas, -x, -y);
+  ctx.drawImage(patch.canvas, x, y);
+}
+
+/**
+ * Paint only the newest piece of the pen's stroke: segments that can't change any more, for good, then
+ * the tip, which the next call takes back and draws again.
+ */
+function paintLiveInk() {
+  const s = state.stroke;
+  const settling = state.settleBy > 0;
+  const tint = state.model.paper;
+  if (wet) {
+    wet.draw(s, wetView());
+    return;
+  }
+  restoreTip();
+  const end = finalSegments(s.points.length, settling);
+  const from = state.drawnSegs;
+  for (const c of [committedCtx, ctx]) {
+    c.setTransform(state.scale, 0, 0, state.scale, 0, 0);
+    prepare(c, tint);
+    for (let i = from; i < end; i++) drawSegment(c, s, i, false);
+  }
+  state.drawnSegs = Math.max(from, end);
+  for (let i = state.drawnSegs; i < s.points.length; i++) drawSegment(ctx, s, i, true);
+  const box = strokeBounds({ points: s.points.slice(Math.max(0, from - 2)) });
+  state.tipRect = pixelArea(box, state.scale, canvas.width, canvas.height, s.size * 1.4 + 4);
+  state.liveRect = joinAreas(state.liveRect, state.tipRect);
+}
+
+const wetView = () => ({
+  scale: state.scale, css: state.pxSize, width: canvas.width, height: canvas.height, paper: state.model.paper, settling: state.settleBy > 0,
+});
+
+/** Put the open page's own paper under the ink. */
+function layPaper() {
+  const fine = state.ballpoint && state.scale >= GRAIN_SCALE;
+  if (fine) grain.turnTo(`${state.model.id}/${state.page}`);
+  committedCtx.inkGrain = fine ? grain : null;
+  if (!wet) ctx.inkGrain = committedCtx.inkGrain; // otherwise the screen only ever gets copies
+}
+
+/** The part of the page canvas that is out of date, in canvas pixels; null if none of it is. */
+function dirtyArea(page) {
+  const { background, paper: tint } = state.model;
+  const was = state.shown;
+  state.shown = { page, background, tint, strokes: page.strokes.slice() };
+  if (was?.page !== page || was.background !== background || was.tint !== tint) return { x: 0, y: 0, w: canvas.width, h: canvas.height };
+  const box = changedBounds(was.strokes, page.strokes);
+  const changed = box && pixelArea(box, state.scale, canvas.width, canvas.height);
+  return joinAreas(changed, wet ? wet.onPage : state.liveRect);
+}
+
+/** The area that whatever lies over the page takes up in this frame; null if nothing does. */
+function overlayArea(sel) {
+  const unit = 1 / Math.max(state.scale, 0.5);
+  const boxes = [];
+  if (state.stroke && !livePen()) boxes.push([strokeBounds(state.stroke), state.stroke.size]);
+  if (state.lassoPath) boxes.push([strokeBounds({ points: state.lassoPath }), 2 * unit]);
+  if (sel?.bounds) {
+    const { minX, minY, maxX, maxY } = sel.bounds;
+    const { dx, dy } = sel.drag ?? { dx: 0, dy: 0 };
+    boxes.push([{ minX: minX + dx, minY: minY + dy, maxX: maxX + dx, maxY: maxY + dy }, 2 * unit]);
+  }
+  for (const { stroke } of state.remoteLive.values()) {
+    if (stroke?.points?.length) boxes.push([strokeBounds(stroke), stroke.size + 15 * unit]); // with the dot at its tip
+  }
+  return boxes.map(([box, pad]) => pixelArea(box, state.scale, canvas.width, canvas.height, pad)).reduce((a, b) => joinAreas(a, b), null);
 }
 
 function renderFrame() {
   if (!state.model) return;
+  if (!wet && canFastInk()) {
+    paintLiveInk();
+    return;
+  }
   const page = state.model.pages[state.page];
   // Light ink is mixed towards the paper, on the live layer as on the finished page.
   ctx.inkPaper = committedCtx.inkPaper = normalizeHex(state.model.paper) || "#ffffff";
   const sel = state.selection && state.selection.page === state.page ? state.selection : null;
   const draggingSel = Boolean(sel && sel.drag && (sel.drag.dx || sel.drag.dy));
 
-  // Fast incremental path for active opaque pen strokes: zero full-canvas blits,
-  // zero full-stroke redraws. Finalised segments paint directly to both buffers
-  // while the live tail + predicted tip paint to `ctx` with a tiny dirty-rect.
-  if (
-    !state.committedDirty &&
-    !draggingSel &&
-    !sel &&
-    !state.lassoPath &&
-    state.remoteLive.size === 0 &&
-    state.stroke &&
-    !(state.stroke.alpha && state.stroke.alpha < 1)
-  ) {
-    restorePredictedRect();
-    const s = state.stroke;
-    const n = s.points.length;
-    if (n >= 2) {
-      const endFinal = n - 1;
-      if (state.drawnSegs < endFinal) {
-        committedCtx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-        prepare(committedCtx);
-        ctx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-        prepare(ctx);
-        for (let i = state.drawnSegs; i < endFinal; i++) {
-          drawSegment(committedCtx, s, i, false);
-          drawSegment(ctx, s, i, false);
-        }
-        state.drawnSegs = endFinal;
-      }
-      // Draw the live tail (and optional hardware-predicted points) on `ctx` only,
-      // tracking its tight bounding box so the next frame restores only that patch.
-      const tailPts = [s.points[n - 2], s.points[n - 1]];
-      if (state.predictedPoints.length) tailPts.push(...state.predictedPoints);
-      const active = state.predictedPoints.length
-        ? { ...s, points: s.points.concat(state.predictedPoints) }
-        : s;
-      const total = active.points.length;
-      ctx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-      prepare(ctx);
-      for (let i = n - 1; i < total; i++) {
-        drawSegment(ctx, active, i, i === total - 1);
-      }
-      state.predictedRect = rectForPoints(tailPts, s.size);
-    } else if (n === 1) {
-      ctx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-      prepare(ctx);
-      drawSegment(ctx, s, 0, true);
-      state.predictedRect = rectForPoints(s.points, s.size);
-    }
-    return;
+  if (state.liftedSel && !draggingSel) {
+    state.liftedSel = null;
+    state.committedDirty = true; // the dragged ink goes back on the page
   }
-
-  state.predictedRect = null;
+  let area = null; // where the finished page changed
   if (draggingSel) {
-    ctx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-    const selSet = new Set(sel.indices);
-    const preview = {
-      strokes: page.strokes.map((s, idx) => (selSet.has(idx) ? translateStroke(s, sel.drag.dx, sel.drag.dy) : s)),
-    };
-    drawPage(ctx, preview, state.model.background, ...pageDims(), state.model.paper);
-  } else {
-    if (state.committedDirty) {
+    if (state.committedDirty || state.liftedSel !== sel.drag) {
+      // Once per drag, so that each frame only has to move the selected ink.
+      const moving = new Set(sel.indices);
       committedCtx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-      drawPage(committedCtx, page, state.model.background, ...pageDims(), state.model.paper);
+      drawPage(committedCtx, { strokes: page.strokes.filter((_, idx) => !moving.has(idx)) }, state.model.background, ...pageDims(), state.model.paper);
+      state.liftedSel = sel.drag;
       state.committedDirty = false;
-      state.drawnSegs = 0;
+      state.shown = null;
+      area = { x: 0, y: 0, w: canvas.width, h: canvas.height };
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(committedCanvas, 0, 0);
+  } else if (state.committedDirty) {
+    if (state.shown?.page !== page) layPaper();
+    area = dirtyArea(page);
+    if (area) drawPageArea(committedCtx, page, state.model.background, ...pageDims(), state.model.paper, state.scale, area);
+    wet?.reset();
+    state.committedDirty = false;
+    state.drawnSegs = 0;
+    state.tipRect = null;
+    state.liveRect = null;
+  }
+  // Take away what lay over the page in the last frame, and make room for what does now.
+  const overlay = overlayArea(sel);
+  area = joinAreas(area, joinAreas(state.overlaid, overlay));
+  if (area) showPage(area);
+  state.overlaid = overlay;
+  if (livePen()) paintLiveInk();
+  ctx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
+  prepare(ctx);
+  if (draggingSel) {
+    ctx.translate(sel.drag.dx, sel.drag.dy);
+    for (const idx of sel.indices) drawStroke(ctx, page.strokes[idx]);
     ctx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
-    prepare(ctx);
-  }
-
-  if (state.stroke) {
-    const active = state.predictedPoints.length
-      ? { ...state.stroke, points: state.stroke.points.concat(state.predictedPoints) }
-      : state.stroke;
-    if (active.alpha && active.alpha < 1) {
-      drawStroke(ctx, active);
-    } else {
-      const n = active.points.length;
-      if (n === 1) {
-        drawSegment(ctx, active, 0, true);
-      } else {
-        for (let i = 0; i < n; i++) drawSegment(ctx, active, i, i === n - 1);
-      }
-    }
-  }
+  } else if (state.stroke && !livePen()) drawStroke(ctx, state.stroke, true);
   if (state.lassoPath && state.lassoPath.length > 1) {
     ctx.save();
     ctx.strokeStyle = "#58f777";
@@ -1329,7 +1454,83 @@ function endPinch() {
   updateUi();
 }
 
-function onPointerDown(e) {
+/**
+ * True while a pen or mouse only hovers, which never draws. Hover that lasts also ends a stroke whose
+ * pointerup never came. Firefox on Android delivers the last hover move after pointerdown, so hover
+ * from before the pen landed is ignored, and any contact proves the pen is still down.
+ * A pen that is down but not pressed yet starts its stroke once it is, from where it landed.
+ */
+function handleHover(e) {
+  const active = state.activePointer !== null && state.activePointerType === e.pointerType;
+  const hovering = isHovering(e, minInkPressure());
+  if (active) {
+    if (!hovering) state.hoverSince = null;
+    else if (e.timeStamp > state.downAt) {
+      state.hoverSince ??= e.timeStamp;
+      if (e.pointerType === "mouse" || e.timeStamp - state.hoverSince >= PEN_LIFT_MS) {
+        devReport(`${e.pointerType} stroke ended by hover b=${e.buttons} p=${e.pressure}`);
+        endStroke(e);
+        if (e.pointerType === "pen") state.pendingPen = { id: e.pointerId, landed: null };
+      }
+    }
+  }
+  const pending = state.pendingPen;
+  if (!hovering && pending?.id === e.pointerId) {
+    const landed = pending.landed && e.timeStamp - pending.landed.timeStamp <= LANDING_MS ? pending.landed : e;
+    onPointerDown(landed, true);
+  }
+  return hovering;
+}
+
+/** A pen pressed no harder than this counts as hovering: far less than this hand writes with. */
+function minInkPressure() {
+  return Math.min(MIN_INK_PRESSURE, state.penCalibration ? state.penCalibration.lo / 2 : (state.penHand?.usual ?? 0.1) / 10);
+}
+
+/** Developer mode: log how fast a pen stroke's events and frames really come on this device. */
+function startStrokeTiming(e) {
+  state.strokeTiming = null;
+  if (!state.devMode || e.pointerType !== "pen") return;
+  const t = { gap: [], age: [], work: [], frame: [], hover: 0, late: 0 };
+  let last = e.timeStamp;
+  let lastFrame = 0;
+  const frame = (now) => {
+    if (state.strokeTiming !== timing) return;
+    if (lastFrame) t.frame.push(now - lastFrame);
+    lastFrame = now;
+    requestAnimationFrame(frame);
+  };
+  const show = (list) => {
+    const a = [...list].sort((x, y) => x - y);
+    return a.length ? `${a[a.length >> 1].toFixed(1)}/${a[a.length - 1].toFixed(1)}` : "-";
+  };
+  const timing = {
+    add(ev, began) {
+      if (ev.pointerType !== "pen") return;
+      if (isHovering(ev)) {
+        if (ev.timeStamp > state.downAt) t.hover++;
+        else t.late++;
+        return;
+      }
+      t.gap.push(ev.timeStamp - last);
+      last = ev.timeStamp;
+      t.age.push(began - ev.timeStamp);
+      t.work.push(performance.now() - began);
+    },
+    report() {
+      state.strokeTiming = null;
+      const usual = [...t.frame].sort((x, y) => x - y)[t.frame.length >> 1];
+      const skipped = t.frame.filter((f) => f > usual * 1.5).length;
+      devReport(`pen stroke tool=${state.activeTool} skipped=${skipped}/${t.frame.length} events=${t.gap.length} points=${state.stroke?.points.length ?? 0} first=${(t.gap[0] ?? 0).toFixed(0)}ms `
+        + `median/max ms: gap=${show(t.gap.slice(1))} age=${show(t.age)} work=${show(t.work)} frame=${show(t.frame)} `
+        + `hover=${t.hover} late=${t.late} raw=${state.usedRawUpdate} canvas=${canvas.width}x${canvas.height}`);
+    },
+  };
+  state.strokeTiming = timing;
+  requestAnimationFrame(frame);
+}
+
+function onPointerDown(e, pressed = false) {
   const m = state.model;
   if (!m) return;
   const now = Date.now();
@@ -1338,14 +1539,16 @@ function onPointerDown(e) {
       // Tells "the app never got the pen" (stylus or tablet asleep) apart from "the app ignored it".
       const idle = state.lastPenDown ? Math.round((now - state.lastPenDown) / 1000) : null;
       if (idle === null || idle >= 60) devReport(`pen down after ${idle === null ? "page load" : `${idle}s`} p=${e.pressure} tool=${state.tool}`);
-      if (state.activePointer !== null) devReport(`pen down ignored: ${state.activePointerType} pointer ${state.activePointer} still active`);
+      if (state.activePointer !== null) devReport(`pen down while ${state.activePointerType} pointer ${state.activePointer} is still active`);
     }
     state.lastPenDown = now;
-    notePenActivity();
-    // If a stray touch stroke started just before the pen touched down, drop it so the pen wins.
-    if (state.activePointer !== null && state.activePointerType === "touch") {
-      endStroke(null);
-    }
+    const hovering = pressed !== true && isHovering(e, minInkPressure());
+    notePenActivity(!hovering);
+    state.pendingPen = hovering ? { id: e.pointerId, landed: e.pressure > 0 ? e : null } : null;
+    if (hovering) return;
+    // The pen wins over a stray touch stroke, which is dropped. A stroke whose pointerup got lost is
+    // kept but ends here, so no line joins it to this one.
+    if (state.activePointer !== null) endStroke(state.activePointerType === "touch" ? null : e);
   }
   const policy = touchPolicy(e, touchOpts(now));
   if (e.pointerType === "touch") {
@@ -1386,6 +1589,10 @@ function onPointerDown(e) {
   state.activeTool = isEraserEnd ? "eraser" : state.tool;
   state.activePointer = e.pointerId;
   state.activePointerType = e.pointerType;
+  state.hoverSince = null;
+  state.downAt = e.timeStamp;
+  penLift.start(e);
+  startStrokeTiming(e);
   try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
   if (state.activeTool === "lasso") {
     const sel = state.selection && state.selection.page === state.page ? state.selection : null;
@@ -1404,16 +1611,16 @@ function onPointerDown(e) {
       redraw(false);
     }
     state.lastPressure = null;
-    state.strokeStartTime = Number.isFinite(e.timeStamp) ? e.timeStamp : 0;
-    state.strokeHadPressure = e.pointerType === "pen" && Number.isFinite(e.pressure) && e.pressure > 0;
     state.shapeSnapped = false;
+    state.shapeRefused = false;
     state.shapeLastPt = [x, y];
     clearTimeout(state.shapeTimer);
-    const p = state.activeTool === "highlighter" ? 0.5 : normalisePressure(e.pointerType, e.pressure, null, state.penCalibration);
+    const p = inkPressure(e, null);
     state.lastPressure = p;
+    state.pressures = [];
     state.drawnSegs = 0;
-    state.predictedRect = null;
-    state.predictedPoints = [];
+    state.tipRect = null;
+    state.settleBy = pixelRounding(e, state.scale * state.pxSize);
     state.usedRawUpdate = false;
     state.stroke = state.activeTool === "highlighter"
       ? { id: makeStrokeId(), color: state.highlightColor, size: Math.min(state.size * 5, 36), alpha: 0.48, points: [roundPoint(x, y, 0.5)] }
@@ -1428,15 +1635,22 @@ function onPointerDown(e) {
   }
 }
 
+/** Half a screen pixel in page units if this browser rounds pen positions to whole ones, else 0. */
+function pixelRounding(e, cssPerUnit) {
+  const dpr = window.devicePixelRatio || 1;
+  const whole = (v) => Math.abs(v * dpr - Math.round(v * dpr)) < 0.001;
+  return e.pointerType === "pen" && whole(e.clientX) && whole(e.clientY) ? 0.5 / (cssPerUnit * dpr) : 0;
+}
+
 function scheduleShapeSnap() {
   clearTimeout(state.shapeTimer);
-  if (!state.shapeSnap || state.shapeSnapped || !state.stroke || state.stroke.points.length < 5) return;
+  if (!state.shapeSnap || state.shapeSnapped || state.shapeRefused || !state.stroke || state.stroke.points.length < 5) return;
   state.shapeTimer = setTimeout(() => {
     if (!state.stroke || state.shapeSnapped) return;
     const snapped = detectShape(state.stroke.points);
     if (snapped) {
+      state.shapeRaw = state.stroke.points;
       state.stroke.points = snapped.points;
-      state.predictedPoints = [];
       state.shapeSnapped = true;
       redraw(true);
       emitLiveStroke("stroke-live", state.stroke, true);
@@ -1444,48 +1658,43 @@ function scheduleShapeSnap() {
   }, 380);
 }
 
-function ingestInkEvents(e, list) {
-  for (const ev of list) {
-    // Drop stale pre-pointerdown hover samples and zero-pressure ghost moves that
-    // Android Chrome can inject into the first coalesced batch of a stylus stroke.
-    if (state.strokeStartTime && Number.isFinite(ev.timeStamp) && ev.timeStamp < state.strokeStartTime) continue;
-    if (e.pointerType === "pen" && state.strokeHadPressure && (!Number.isFinite(ev.pressure) || ev.pressure <= 0)) continue;
-    addPoint(ev);
+/** The samples of a move that really touched the page, whatever the tool. */
+function contactSamples(e, landedAt = state.downAt, lightest = minInkPressure()) {
+  const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+  const touching = [];
+  for (const ev of events.length ? events : [e]) {
+    // Android Chrome can put samples from before the pen landed, and hovering ones, into a stroke's first batch.
+    if (ev.timeStamp < landedAt) continue;
+    if (e.pointerType !== "pen") touching.push(ev);
+    else if (ev.pressure > lightest) touching.push(...penLift.add(ev));
   }
+  return touching;
 }
 
-function updatePredictedPoints(e) {
-  state.predictedPoints = [];
-  // When the OS Delegated Ink Trail presenter is active, it already renders hardware-predicted ink.
-  if (inkPresenter || state.activeTool !== "pen" || state.shapeSnapped || typeof e.getPredictedEvents !== "function") return;
-  const pred = e.getPredictedEvents();
-  const last = state.stroke?.points[state.stroke.points.length - 1];
-  if (last && pred && pred.length) {
-    for (let i = 0; i < Math.min(pred.length, 2); i++) {
-      const [px, py] = toPage(pred[i]);
-      if (Number.isFinite(px) && Number.isFinite(py) && Math.hypot(px - last[0], py - last[1]) <= 60) {
-        state.predictedPoints.push(roundPoint(px, py, last[2]));
-      }
-    }
-  }
-}
+const penLift = new PenLift();
 
 function onPointerRawUpdate(e) {
+  if (handleHover(e)) return;
   if (e.pointerId !== state.activePointer) return;
   if ((state.activeTool !== "pen" && state.activeTool !== "highlighter") || !state.stroke) return;
   if (e.pointerType === "pen") notePenActivity();
   state.usedRawUpdate = true;
-  const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
-  ingestInkEvents(e, events.length ? events : [e]);
-  updatePredictedPoints(e);
+  for (const ev of penLift.ink(contactSamples(e))) addPoint(ev);
   flushInkNow();
   emitLiveStroke("stroke-live", state.stroke, false);
 }
 
 function onPointerMove(e) {
+  const began = performance.now();
+  movePointer(e);
+  state.strokeTiming?.add(e, began);
+}
+
+function movePointer(e) {
   const now = Date.now();
+  const hovering = handleHover(e);
   if (e.pointerType === "pen") {
-    notePenActivity(e.buttons !== 0);
+    notePenActivity(!hovering);
   } else if (e.pointerType === "touch") {
     const policy = touchPolicy(e, touchOpts(now));
     if (policy !== "ok") {
@@ -1525,12 +1734,12 @@ function onPointerMove(e) {
     return;
   }
   updateEraserCursor(e);
-  if (e.pointerId !== state.activePointer) return;
+  if (hovering || e.pointerId !== state.activePointer) return;
   e.preventDefault();
-  const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
-  const list = events.length ? events : [e];
   if (state.activeTool === "lasso") {
-    const [x, y] = toPage(e);
+    const at = contactSamples(e).pop();
+    if (!at) return;
+    const [x, y] = toPage(at);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (state.selection && state.selection.drag) {
       state.selection.drag.dx = x - state.selection.drag.startX;
@@ -1545,26 +1754,15 @@ function onPointerMove(e) {
     }
   } else if ((state.activeTool === "pen" || state.activeTool === "highlighter") && state.stroke) {
     if (!state.usedRawUpdate) {
-      ingestInkEvents(e, list);
-      updatePredictedPoints(e);
+      for (const ev of penLift.ink(contactSamples(e))) addPoint(ev);
       flushInkNow();
       emitLiveStroke("stroke-live", state.stroke, false);
-    }
-    // Feed OS-level Delegated Ink Trail compositor on trusted pointermove (sub-ms hardware ink).
-    if (inkPresenter && state.activeTool === "pen" && !state.shapeSnapped) {
-      const r = state.canvasRect || refreshCanvasRect();
-      if (r.width > 0) {
-        const cssDiameter = Math.max(1, (widthAt(state.stroke.size, state.lastPressure ?? 0.5) * r.width) / pageDims()[0]);
-        try {
-          inkPresenter.updateInkTrailStartPoint(e, { color: state.stroke.color, diameter: cssDiameter });
-        } catch { /* unsupported pointer or detached canvas */ }
-      }
     }
   } else if (state.activeTool === "eraser") {
     const r = eraserRadius();
     const stepGap = Math.max(r * 0.75, 6);
     const pts = [];
-    for (const ev of list) {
+    for (const ev of contactSamples(e)) {
       const [x, y] = toPage(ev);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
       const [lx, ly] = state.lastErase;
@@ -1583,26 +1781,55 @@ function onPointerMove(e) {
 
 function addPoint(ev) {
   const s = state.stroke;
-  if (state.shapeSnapped) return;
   const [rx, ry] = toPage(ev);
   if (!Number.isFinite(rx) || !Number.isFinite(ry)) return;
+  if (state.shapeSnapped) {
+    const [hx, hy] = state.shapeRaw[state.shapeRaw.length - 1];
+    if (Math.hypot(rx - hx, ry - hy) < WRITE_ON) return;
+    // The pen writes on, so that was a pause in a word, not a finished shape: bring the writing back.
+    s.points = state.shapeRaw;
+    state.shapeSnapped = false;
+    state.shapeRefused = true;
+    redraw(true);
+  }
   const last = s.points[s.points.length - 1];
-  const p = s.alpha && s.alpha < 1 ? 0.5 : normalisePressure(ev.pointerType, ev.pressure, state.lastPressure, state.penCalibration);
+  if (ev.pointerType === "pen") state.pressures.push(ev.pressure);
+  const p = inkPressure(ev, state.lastPressure);
   // Active pens track raw 1:1 hardware coordinates (zero smoothing lag); touch/mouse uses adaptive smoothing.
   const [x, y] = ev.pointerType === "pen" ? [rx, ry] : smoothPoint(last, [rx, ry, p]);
   if (Math.hypot(x - last[0], y - last[1]) < MIN_POINT_GAP) return;
   if (s.points.length >= 19000) return; // stay under the server's per-stroke limit
   state.lastPressure = p;
   s.points.push(roundPoint(x, y, p));
-  if (s.points.length <= 4 && deglitchStrokeStart(s.points)) {
-    state.committedDirty = true;
-    state.drawnSegs = 0;
-    state.predictedRect = null;
-  }
+  if (s.points.length <= 4 && ev.timeStamp - state.downAt < GLITCH_MS && deglitchStrokeStart(s.points)) redraw(true);
+  if (state.settleBy) settlePoint(s.points, s.points.length - 3, state.settleBy);
   if (!state.shapeLastPt || Math.hypot(x - state.shapeLastPt[0], y - state.shapeLastPt[1]) > 8) {
     state.shapeLastPt = [x, y];
     scheduleShapeSnap();
   }
+}
+
+/** How firmly this sample lays down its ink, 0 to 1. A highlighter's is always even. */
+function inkPressure(ev, previous) {
+  if (state.activeTool === "highlighter") return 0.5;
+  return normalisePressure(ev.pointerType, ev.pressure, previous, state.penCalibration, state.penHand);
+}
+
+/** The pen lifted. What it did in the air is dropped, but its line runs on to about where it left the paper. */
+function runOut() {
+  if (penLift.turnedAt()) return;
+  for (const ev of penLift.waiting) addPoint(ev);
+  const { points } = state.stroke;
+  const [first] = penLift.held;
+  if (points.length < 2 || state.shapeSnapped || !first || !penLift.end) return;
+  const { share, pressure } = penLift.end;
+  const [[bx, by], [ax, ay]] = points.slice(-2);
+  const [x, y] = toPage(first);
+  const [dx, dy, ex, ey] = [x - ax, y - ay, ax - bx, ay - by];
+  const far = Math.hypot(dx, dy);
+  // A pen that turned first was off to the next letter: there, this would leave a hook.
+  if (far * share < MIN_POINT_GAP || !(dx * ex + dy * ey > 0.7 * far * Math.hypot(ex, ey))) return;
+  points.push(roundPoint(ax + dx * share, ay + dy * share, inkPressure({ pointerType: "pen", pressure }, state.lastPressure)));
 }
 
 function eraseAt(x, y) {
@@ -1613,7 +1840,10 @@ function eraseAt(x, y) {
 }
 
 function onPointerUp(e) {
-  if (e.pointerType === "pen") notePenActivity();
+  if (e.pointerType === "pen") {
+    notePenActivity();
+    state.pendingPen = null;
+  }
   if (e.pointerType === "touch") {
     state.touches.delete(e.pointerId);
     if (state.touches.size < 2) endPinch();
@@ -1636,6 +1866,7 @@ function endStroke(e) {
   }
   state.activePointer = null;
   state.activePointerType = null;
+  state.strokeTiming?.report();
   if (!m) {
     state.stroke = null;
     state.lassoPath = null;
@@ -1670,32 +1901,35 @@ function endStroke(e) {
       redraw();
     }
   } else if ((state.activeTool === "pen" || state.activeTool === "highlighter") && state.stroke) {
+    if (e) runOut();
     const s = state.stroke;
     const wasDrawnSegs = state.drawnSegs;
     state.stroke = null;
     state.drawnSegs = 0;
-    state.predictedPoints = [];
     state.shapeSnapped = false;
     if (e) {
-      const deglitched = deglitchStrokeStart(s.points);
+      const hand = learnHand(state.penHand, state.pressures);
+      if (hand !== state.penHand) {
+        state.penHand = hand;
+        savePrefs();
+      }
       if (m.addStroke(state.page, s)) {
         emitLiveStroke("stroke-end", s, true);
         scheduleSave();
       }
-      if (!state.committedDirty && !deglitched) {
+      if (!state.committedDirty) {
+        state.shown?.strokes.push(s);
         if (s.alpha && s.alpha < 1) {
           // O(1) highlighter commit: draw only this stroke onto committedCanvas.
           committedCtx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
           prepare(committedCtx);
           drawStroke(committedCtx, s);
           redraw(false);
+        } else if (wet) {
+          wet.lift(s, wetView());
         } else {
-          // O(1) opaque pen commit: restore predicted patch and paint only the tail.
-          if (state.rafId && state.remoteLive.size === 0) {
-            cancelAnimationFrame(state.rafId);
-            state.rafId = 0;
-          }
-          restorePredictedRect();
+          // O(1) opaque pen commit: paint only the tail.
+          restoreTip();
           const total = segmentCount(s.points.length);
           committedCtx.setTransform(state.scale, 0, 0, state.scale, 0, 0);
           prepare(committedCtx);
@@ -1707,6 +1941,7 @@ function endStroke(e) {
           }
           if (state.remoteLive.size > 0) redraw(false);
         }
+        state.liveRect = null;
       } else {
         redraw(true);
       }
@@ -1770,56 +2005,43 @@ function scheduleSave(delay = SAVE_DELAY) {
   state.saveTimer = setTimeout(() => saveNow(), wait);
 }
 
-const renderCanvas = document.createElement("canvas");
-const ocrCanvas = document.createElement("canvas");
-
-function canvasToDataUrl(c, type, quality) {
-  if (typeof c.toBlob !== "function") return Promise.resolve(c.toDataURL(type, quality));
-  return new Promise((resolve, reject) => {
-    c.toBlob((blob) => {
-      if (!blob) {
-        resolve(c.toDataURL(type, quality));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(reader.error || new Error("Image encoding failed"));
-      reader.readAsDataURL(blob);
-    }, type, quality);
-  });
+/** The note as a PDF file, made on this device so it works without the PC. */
+async function notePdf(m) {
+  const pages = [];
+  for (const page of m.toPayload().pages) {
+    const c = drawPicture({ page, background: m.background, landscape: m.landscape, paper: m.paper });
+    const { width: w, height: h } = c;
+    const data = await encodePicture(c, "image/jpeg", 0.88);
+    pages.push({ jpg: Uint8Array.from(atob(data.split(",")[1]), (c) => c.charCodeAt(0)), w, h });
+  }
+  const title = m.title || "Note";
+  const name = `${title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Note"}.pdf`;
+  return new File([buildPdf(pages, title)], name, { type: "application/pdf" });
 }
 
-async function renderImages(page, background, landscape, paper) {
-  const [w, h] = pageSize(landscape);
-  if (renderCanvas.width !== w || renderCanvas.height !== h) {
-    renderCanvas.width = w;
-    renderCanvas.height = h;
-  }
-  const rctx = renderCanvas.getContext("2d", { alpha: false });
-  rctx.setTransform(1, 0, 0, 1, 0, 0);
-  drawPage(rctx, page, background, w, h, paper);
-  const [png, jpg] = await Promise.all([
-    canvasToDataUrl(renderCanvas, "image/png"),
-    canvasToDataUrl(renderCanvas, "image/jpeg", 0.88),
-  ]);
-  const out = { png, jpg };
-  const bounds = pageInkBounds(page, 48, w, h);
-  if (bounds) {
-    ocrCanvas.width = bounds.w;
-    ocrCanvas.height = bounds.h;
-    const octx = ocrCanvas.getContext("2d", { alpha: false });
-    drawOcrPage(octx, page, bounds);
-    out.ocr_png = await canvasToDataUrl(ocrCanvas, "image/png");
-  }
-  return out;
+function downloadFile(file) {
+  const a = el("a", { href: URL.createObjectURL(file), download: file.name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
 /** Render the page pictures the PC stores for each page in `indices` into `payload.images`. */
 async function addPageImages(payload, indices) {
   payload.images = {};
+  const { background, landscape, paper: tint } = payload;
   for (const i of indices) {
-    payload.images[String(i)] = await renderImages(payload.pages[i], payload.background, payload.landscape, payload.paper);
+    payload.images[String(i)] = await pagePictures({ page: payload.pages[i], background, landscape, paper: tint });
     if (indices.length > 1) await nextFrame();
+  }
+}
+
+/** Keep a draft in this device's storage. Full storage must not stop saving to the PC. */
+async function saveDraft(m) {
+  try {
+    await vault.saveLocalDraft(m, { dirty: true });
+  } catch (err) {
+    devReport(`draft not stored: ${err.name}: ${err.message}`);
+    toast("This device's storage is full, so new writing may be lost. Free some space.", { error: true, ms: 6000 });
   }
 }
 
@@ -1836,7 +2058,7 @@ async function saveNow({ immediate = false } = {}) {
   state.saving.add(m);
   setStatus("saving");
   writeBackup(m);
-  await vault.saveLocalDraft(m, { dirty: true });
+  await saveDraft(m);
   await refreshPendingCount();
   if (isLocalNoteId(m.id)) {
     // Offline-created note: try promoting & syncing to the PC now, or stay safely queued.
@@ -1853,6 +2075,8 @@ async function saveNow({ immediate = false } = {}) {
   const payload = m.toPayload();
   if (state.forceNext) payload.force = true;
   try {
+    // Check first, rather than draw page images for a PC that isn't there.
+    if (!pcReachable) await api("GET", "/api/health", undefined, { timeout: 4000 });
     await addPageImages(payload, dirty);
     const meta = await api("PUT", `/api/notes/${encodeURIComponent(m.id)}`, payload, { timeout: 120000 });
     const batchComplete = dirty.length === allDirty.length;
@@ -1866,7 +2090,7 @@ async function saveNow({ immediate = false } = {}) {
     // Keep the safety copy & IndexedDB vault in step even if the user has left this note.
     if (m.hasUnsaved()) {
       writeBackup(m);
-      await vault.saveLocalDraft(m, { dirty: true });
+      await saveDraft(m);
     } else {
       clearBackup(m.id);
       await vault.markSynced(m.id, { meta, strokes: { format: 1, pages: payload.pages } });
@@ -2262,6 +2486,11 @@ async function menuAction(action) {
   } else if (action === "notebook") {
     openFolderDialog("move");
   } else if (action === "pdf") {
+    if (!pcReachable || isLocalNoteId(m.id)) {
+      downloadFile(await notePdf(m));
+      toast("PDF downloaded.");
+      return;
+    }
     const url = `/api/notes/${encodeURIComponent(m.id)}/note.pdf`;
     if (!m.hasUnsaved() && m.revision > 0) {
       window.open(url, "_blank", "noopener");
@@ -2277,7 +2506,8 @@ async function menuAction(action) {
       else window.open(url, "_blank", "noopener");
     } else {
       if (win) win.close();
-      toast("Save the note first to open it as a PDF.", { error: true });
+      downloadFile(await notePdf(m));
+      toast("PDF downloaded.");
     }
   } else if (action === "share") {
     await shareNote(m);
@@ -2401,39 +2631,57 @@ function shareFile(data) {
   });
 }
 
+/** Explain the one-time certificate setup; resolves to "secure", "pdf" or "cancel". */
+function askSecureSetup({ offerPdf }) {
+  const dlg = $("#secure-dialog");
+  $("#secure-pdf").hidden = !offerPdf;
+  return new Promise((resolve) => {
+    dlg.addEventListener("close", () => resolve(dlg.returnValue), { once: true });
+    dlg.returnValue = "cancel";
+    openDialog(dlg);
+  });
+}
+
+async function openSecureVersion(m) {
+  if (state.pendingSync > 0) await syncOfflineQueue();
+  if (state.pendingSync > 0 || (m && !(await ensureSaved(m)))) {
+    toast("Let your notes finish syncing first, then try again.", { error: true });
+  } else {
+    location.href = await secureUrl();
+  }
+}
+
+/** Settings: say whether this device could open FauxNotes and every note with the PC switched off. */
+async function updateOfflineInfo() {
+  const box = $("#settings-offline-info");
+  $("#settings-offline-setup").hidden = window.isSecureContext;
+  if (!window.isSecureContext) {
+    box.textContent = "Not set up. This address needs your PC every time you open FauxNotes.";
+    return;
+  }
+  const appReady = Boolean(window.caches && (await caches.match("/")));
+  const waiting = (await vault.notesToDownload()).length;
+  box.textContent = !appReady ? "Not ready yet. Reload FauxNotes while your PC is reachable."
+    : waiting ? `Almost ready: ${waiting} note${waiting === 1 ? " is" : "s are"} not on this device yet. Keep the library open near your PC.`
+      : "Ready. FauxNotes and all your unlocked notes open without the PC. Locked notes still need it.";
+}
+
 async function shareNote(m) {
   // Firefox can't share files even over https, so the certificate setup would gain nothing there.
   const canEverShareFiles = !/Firefox\//.test(navigator.userAgent);
   if (!window.isSecureContext && canEverShareFiles) {
-    const dlg = $("#secure-dialog");
-    const choice = await new Promise((resolve) => {
-      dlg.addEventListener("close", () => resolve(dlg.returnValue), { once: true });
-      dlg.returnValue = "cancel";
-      openDialog(dlg);
-    });
+    const choice = await askSecureSetup({ offerPdf: true });
     if (choice === "secure") {
-      if (state.pendingSync > 0) await syncOfflineQueue();
-      if (state.pendingSync > 0 || !(await ensureSaved(m))) {
-        toast("Let your notes finish syncing first, then try again.", { error: true });
-      } else {
-        location.href = await secureUrl();
-      }
+      await openSecureVersion(m);
       return;
     }
     if (choice !== "pdf") return;
   }
-  if (!(await ensureSaved(m))) {
-    toast("Save the note first to share it.", { error: true });
-    return;
-  }
   let file;
   try {
-    const res = await fetch(`/api/notes/${encodeURIComponent(m.id)}/note.pdf`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`server said ${res.status}`);
-    const name = `${(m.title || "Note").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Note"}.pdf`;
-    file = new File([await res.blob()], name, { type: "application/pdf" });
+    file = await notePdf(m);
   } catch (err) {
-    devReport(`share: PDF fetch failed: ${err.name}: ${err.message}`);
+    devReport(`share: making the PDF failed: ${err.name}: ${err.message}`);
     toast(`Couldn't prepare the PDF to share (${err.message || err.name}).`, { error: true, ms: 8000 });
     return;
   }
@@ -2448,9 +2696,7 @@ async function shareNote(m) {
   } else {
     devReport(`share: canShare(files) is false or missing (${typeof navigator.canShare})`);
   }
-  const a = el("a", { href: URL.createObjectURL(file), download: file.name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  downloadFile(file);
   toast("PDF downloaded. Share it from your Downloads.");
 }
 
@@ -2458,7 +2704,7 @@ async function openConnectDialog() {
   const dlg = $("#connect-dialog");
   $("#connect-qr").src = `/api/connect/qr.svg?t=${Date.now()}`;
   try {
-    const info = await api("GET", "/api/connect");
+    const info = await api("GET", "/api/connect", undefined, { timeout: 4000 });
     const primary = info.primary_url || location.origin;
     $("#connect-primary-url").textContent = primary;
     const showFallback = Boolean(info.ip_url && info.ip_url !== primary);
@@ -2524,6 +2770,8 @@ function updateCalibrationInfo() {
     : "Teach FauxNotes how lightly and firmly your stylus presses, so the ink uses its full range. Each device keeps its own.";
 }
 
+let padInk = null; // live ink on the calibration pad
+
 /** Two short writing passes, light then firm, give this device's pressure range. */
 function openCalibration() {
   const dlg = $("#calibrate-dialog");
@@ -2531,13 +2779,12 @@ function openCalibration() {
   const pctx = pad.getContext("2d");
   const samples = [[], []];
   let step = 0;
-  // Ink on the pad follows the same rules as a note page: your pen colour and size at the
-  // editor's zoom, raw pen positions, the same pressure, glitch filtering, a live tip with
-  // predicted points, and only the newest piece drawn each move.
-  const committed = document.createElement("canvas"); // finished ink, to restore under the live tip
-  const cctx = committed.getContext("2d");
+  // Ink on the pad follows the same rules as a note page: your pen colour and size at the editor's
+  // zoom, the same pressure, glitch filtering and smoothing.
+  const ink = (padInk ??= new WetInk(pad.parentElement, pctx));
   let k = 1; // pad pixels per page unit
-  let live = null; // { id, stroke, drawn, start, hadPressure, last, predicted, rect } for the pen that is writing
+  let css = 1; // CSS pixels per pad pixel
+  let live = null; // { id, stroke, start, last, settleBy } for the pen that is writing
   let penSeen = false;
   const next = $("#calibrate-next");
   const fail = (msg) => {
@@ -2548,18 +2795,16 @@ function openCalibration() {
     const dpr = window.devicePixelRatio || 1;
     const r = pad.getBoundingClientRect();
     if (r.width > 0) {
-      pad.width = committed.width = Math.round(r.width * dpr);
-      pad.height = committed.height = Math.round(r.height * dpr);
+      pad.width = Math.round(r.width * dpr);
+      pad.height = Math.round(r.height * dpr);
+      css = r.width / pad.width;
     }
     k = state.scale > 0 ? state.scale : dpr;
-    for (const c of [pctx, cctx]) {
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.fillStyle = "#ffffff";
-      c.fillRect(0, 0, pad.width, pad.height);
-      c.setTransform(k, 0, 0, k, 0, 0);
-      prepare(c, "#ffffff");
-    }
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.fillStyle = "#ffffff";
+    pctx.fillRect(0, 0, pad.width, pad.height);
   };
+  const view = () => ({ scale: k, css, width: pad.width, height: pad.height, paper: "#ffffff", settling: live.settleBy > 0 });
   const show = () => {
     $("#calibrate-step").textContent = step === 0
       ? "1 of 2: write a few words here, as lightly as you normally write."
@@ -2568,78 +2813,27 @@ function openCalibration() {
     next.disabled = true;
     $("#calibrate-error").hidden = true;
     live = null;
+    ink.reset();
     paint();
   };
   const toPad = (e) => {
     const r = pad.getBoundingClientRect();
     return [((e.clientX - r.left) * pad.width) / r.width / k, ((e.clientY - r.top) * pad.height) / r.height / k];
   };
-  const restoreTip = () => {
-    const r = live.rect;
-    live.rect = null;
-    if (!r) return;
-    pctx.setTransform(1, 0, 0, 1, 0, 0);
-    pctx.drawImage(committed, r.sx, r.sy, r.sw, r.sh, r.sx, r.sy, r.sw, r.sh);
-    pctx.setTransform(k, 0, 0, k, 0, 0);
-  };
-  const tipRect = (pts, size) => {
-    const xs = pts.map((q) => q[0]);
-    const ys = pts.map((q) => q[1]);
-    const m = Math.ceil((size * 1.4 + 4) * k);
-    const sx = Math.max(0, Math.floor(Math.min(...xs) * k) - m);
-    const sy = Math.max(0, Math.floor(Math.min(...ys) * k) - m);
-    const ex = Math.min(pad.width, Math.ceil(Math.max(...xs) * k) + m);
-    const ey = Math.min(pad.height, Math.ceil(Math.max(...ys) * k) + m);
-    return ex > sx && ey > sy ? { sx, sy, sw: ex - sx, sh: ey - sy } : null;
-  };
-  const render = () => {
-    restoreTip();
-    const st = live.stroke;
-    const n = st.points.length;
-    for (; live.drawn < n - 1; live.drawn++) {
-      drawSegment(cctx, st, live.drawn, false);
-      drawSegment(pctx, st, live.drawn, false);
-    }
-    const active = live.predicted.length ? { ...st, points: st.points.concat(live.predicted) } : st;
-    const total = active.points.length;
-    for (let i = n === 1 ? 0 : n - 1; i < total; i++) drawSegment(pctx, active, i, i === total - 1);
-    live.rect = tipRect(active.points.slice(Math.max(0, n - 2)), st.size);
-  };
   const ingest = (e) => {
     const st = live.stroke;
-    const events = typeof e.getCoalescedEvents === "function" && e.getCoalescedEvents().length ? e.getCoalescedEvents() : [e];
-    for (const ev of events) {
-      if (live.start && Number.isFinite(ev.timeStamp) && ev.timeStamp < live.start) continue;
-      if (live.hadPressure && (!Number.isFinite(ev.pressure) || ev.pressure <= 0)) continue;
+    for (const ev of penLift.ink(contactSamples(e, live.start, 0.01))) {
       const [x, y] = toPad(ev);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
       const lastPt = st.points[st.points.length - 1];
       if (Math.hypot(x - lastPt[0], y - lastPt[1]) < MIN_POINT_GAP) continue;
-      if (ev.pressure > 0) samples[step].push(ev.pressure);
-      live.last = normalisePressure("pen", ev.pressure, live.last, state.penCalibration);
+      samples[step].push(ev.pressure);
+      live.last = normalisePressure("pen", ev.pressure, live.last, state.penCalibration, state.penHand);
       st.points.push(roundPoint(x, y, live.last));
-      if (st.points.length <= 4 && deglitchStrokeStart(st.points)) {
-        // The stroke's start changed: put back the ink from before it and draw it again.
-        cctx.setTransform(1, 0, 0, 1, 0, 0);
-        cctx.drawImage(live.base, 0, 0);
-        cctx.setTransform(k, 0, 0, k, 0, 0);
-        pctx.setTransform(1, 0, 0, 1, 0, 0);
-        pctx.drawImage(live.base, 0, 0);
-        pctx.setTransform(k, 0, 0, k, 0, 0);
-        live.drawn = 0;
-        live.rect = null;
-      }
+      if (st.points.length <= 4 && ev.timeStamp - live.start < GLITCH_MS && deglitchStrokeStart(st.points)) ink.reset();
+      if (live.settleBy) settlePoint(st.points, st.points.length - 3, live.settleBy);
     }
-    live.predicted = [];
-    const pred = typeof e.getPredictedEvents === "function" ? e.getPredictedEvents() : [];
-    const lastPt = st.points[st.points.length - 1];
-    for (const pe of (pred || []).slice(0, 2)) {
-      const [px, py] = toPad(pe);
-      if (Number.isFinite(px) && Number.isFinite(py) && Math.hypot(px - lastPt[0], py - lastPt[1]) <= 60) {
-        live.predicted.push(roundPoint(px, py, lastPt[2]));
-      }
-    }
-    render();
+    ink.draw(st, view());
     next.disabled = samples[step].length < 40;
   };
   pad.onpointerdown = (e) => {
@@ -2649,7 +2843,7 @@ function openCalibration() {
       if (!penSeen && !live) fail("Use your stylus for this: fingers have no pressure.");
       return;
     }
-    if (live) return;
+    if (live || isHovering(e, 0.01)) return; // under that, the pen is only just above the glass
     penSeen = true;
     $("#calibrate-error").hidden = true;
     try {
@@ -2658,44 +2852,36 @@ function openCalibration() {
       // the pen already lifted; keep the stroke anyway
     }
     const [x, y] = toPad(e);
-    if (e.pressure > 0) samples[step].push(e.pressure);
-    const pr = normalisePressure("pen", e.pressure, null, state.penCalibration);
-    const base = document.createElement("canvas"); // ink before this stroke, for a start glitch fix
-    base.width = committed.width;
-    base.height = committed.height;
-    base.getContext("2d").drawImage(committed, 0, 0);
+    samples[step].push(e.pressure);
+    const pr = normalisePressure("pen", e.pressure, null, state.penCalibration, state.penHand);
     live = {
       id: e.pointerId,
       stroke: { color: state.color, size: state.size, points: [roundPoint(x, y, pr)] },
-      drawn: 0,
       start: Number.isFinite(e.timeStamp) ? e.timeStamp : 0,
-      hadPressure: Number.isFinite(e.pressure) && e.pressure > 0,
       last: pr,
-      predicted: [],
-      rect: null,
-      base,
+      settleBy: pixelRounding(e, k * css),
     };
-    render();
+    penLift.start(e);
+    ink.draw(live.stroke, view());
   };
   let rawUpdates = false; // once the faster raw events arrive, ordinary moves repeat them
+  const padMove = (e) => {
+    if (e.pointerType !== "pen") return;
+    if (isHovering(e)) return;
+    if (!live) pad.onpointerdown(e); // the pen was reported down before it had pressure
+    else if (e.pointerId === live.id) ingest(e);
+  };
   pad.onpointerrawupdate = (e) => {
     rawUpdates = true;
-    if (live && e.pointerId === live.id) ingest(e);
+    padMove(e);
   };
   pad.onpointermove = (e) => {
-    if (!rawUpdates && live && e.pointerId === live.id) ingest(e);
+    if (!rawUpdates) padMove(e);
   };
   pad.onpointerup = pad.onpointercancel = (e) => {
     if (!live || e.pointerId !== live.id) return;
-    restoreTip();
-    const st = live.stroke;
-    const n = st.points.length;
-    for (; live.drawn < n - 1; live.drawn++) drawSegment(pctx, st, live.drawn, false);
-    drawSegment(pctx, st, n === 1 ? 0 : n - 1, true);
+    ink.lift(live.stroke, view());
     live = null;
-    cctx.setTransform(1, 0, 0, 1, 0, 0);
-    cctx.drawImage(pad, 0, 0);
-    cctx.setTransform(k, 0, 0, k, 0, 0);
   };
   next.onclick = () => {
     if (step === 0) {
@@ -2729,6 +2915,7 @@ function openCalibration() {
 
 async function openSettingsDialog() {
   updateCalibrationInfo();
+  updateOfflineInfo().catch(() => {});
   const dlg = $("#settings-dialog");
   const errBox = $("#settings-error");
   errBox.hidden = true;
@@ -2737,8 +2924,9 @@ async function openSettingsDialog() {
   const installCb = $("#settings-install-prompt");
   if (installCb) installCb.checked = state.installPrompt;
   $("#settings-shape-snap").checked = state.shapeSnap;
+  $("#settings-ballpoint").checked = state.ballpoint;
   try {
-    const info = await api("GET", "/api/settings");
+    const info = await api("GET", "/api/settings", undefined, { timeout: 4000, hasFallback: true });
     $("#settings-port").value = String(info.port || 8008);
     $("#settings-mdns").value = info.mdns_name || "notes.local";
     $("#settings-save").disabled = false;
@@ -2907,15 +3095,12 @@ async function refreshPendingCount() {
 
 async function syncOfflineQueue() {
   if (state.syncingOffline) return 0;
-  const pending = await vault.getPendingNotes();
-  if (!pending.length) {
-    await refreshPendingCount();
-    return 0;
-  }
-  state.syncingOffline = true;
-  updateLiveUi();
+  state.syncingOffline = true; // before any await, or two syncs started together upload a new note twice
   let syncedCount = 0;
   try {
+    const pending = await vault.getPendingNotes();
+    if (!pending.length) return 0;
+    updateLiveUi();
     // Quick reachability probe before doing any rendering work.
     await api("GET", "/api/health", undefined, { timeout: 4000 });
     for (const rec of pending) {
@@ -3133,7 +3318,7 @@ function startLiveSync() {
     state.liveStatus = "live";
     updateLiveUi();
     syncOfflineQueue();
-    if (state.hadSseOpen) resyncActiveView();
+    if (state.hadSseOpen || !pcReachable) resyncActiveView();
     state.hadSseOpen = true;
   });
   es.addEventListener("error", () => {
@@ -3231,6 +3416,11 @@ function wire() {
       // Service Worker requires HTTPS or localhost; IndexedDB offline vault still works on HTTP LAN.
     });
   }
+  // Without this the browser may delete the notes kept on this device when space runs low.
+  navigator.storage?.persist?.().catch(() => {});
+  window.addEventListener("vault-blocked", () => {
+    toast("Close FauxNotes in your other tabs to finish updating.", { error: true, ms: 10000 });
+  });
   startDevLog();
   refreshPendingCount();
   // Persistently stop the Home screen prompt (installed, or user opted out).
@@ -3298,6 +3488,9 @@ function wire() {
     }
   });
   $("#settings-calibrate").addEventListener("click", openCalibration);
+  $("#settings-offline-setup").addEventListener("click", async () => {
+    if ((await askSecureSetup({ offerPdf: false })) === "secure") await openSecureVersion(state.model);
+  });
   $("#settings-reset-note-pin").addEventListener("click", async () => {
     if (!(await confirmDialog("Reset the PIN for locked notes?", "Locked notes stay locked. The next one you open asks you to choose a new PIN.", "Reset PIN"))) return;
     try {
@@ -3321,6 +3514,12 @@ function wire() {
   $("#settings-shape-snap").addEventListener("change", (e) => {
     state.shapeSnap = e.target.checked;
     savePrefs();
+  });
+  $("#settings-ballpoint").addEventListener("change", (e) => {
+    state.ballpoint = e.target.checked;
+    savePrefs();
+    state.shown = null; // the whole page looks different now
+    redraw();
   });
   $("#settings-install-prompt").addEventListener("change", (e) => {
     state.installPrompt = e.target.checked;
@@ -3626,7 +3825,7 @@ function wire() {
   canvas.addEventListener("pointerenter", (e) => {
     if (e.pointerType === "pen") notePenActivity(false);
   });
-  canvas.addEventListener("pointerdown", onPointerDown);
+  canvas.addEventListener("pointerdown", (e) => onPointerDown(e));
   if (HAS_POINTER_RAW) canvas.addEventListener("pointerrawupdate", onPointerRawUpdate);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);

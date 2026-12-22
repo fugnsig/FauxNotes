@@ -27,13 +27,14 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 ## Features
 
 - **Low-latency pen** with pressure, highlighter, colour wheel, eraser, lasso, shape snapping and pinch zoom
-- **Ballpoint ink**: presses darker, not blobby, and lightens on quick strokes. Settings → Pen pressure → **Calibrate** teaches it your stylus's light and firm touch, per device
+- **Ballpoint ink on real-feeling paper**: light strokes catch only the paper's fibres, firm ones fill in solid, and every page has its own grain (PDFs stay clean). Prefer smooth lines? Turn it off in Settings → Ink
+- **Any stylus**: it learns how hard you usually press, per device. Settings → Pen pressure → **Calibrate** fine-tunes it
 - **Live sync** between tablet and PC as you draw, with automatic merging
-- **Works offline**: write away from home, it syncs when you're back
+- **Works offline**: after a [one-time setup](#offline-use), a tablet or phone opens every unlocked note, writes and makes PDFs without the PC, and syncs if it sees the PC again
 - **Share** a note as a PDF to email, WhatsApp, Messages, Drive and more
 - **Paper**: lined, grid, dotted or blank, portrait or landscape, in any colour from the colour wheel
 - **Folders inside folders**: **+ New folder** in the library, or ⋯ → Move to folder… (e.g. `Work/Projects`); plus pins and search
-- **Finger or pen**: write with either; picking up a stylus switches to pen mode, with palm rejection
+- **Finger or pen**: write with either; picking up a stylus switches to pen mode, with palm rejection. A pen in the air never draws, not even on its way to the next letter
 - **Lock notes with a PIN**: blurred in the library, and the PC won't send them to any device without the PIN ([more](#locked-notes))
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
@@ -51,6 +52,19 @@ Port, address and passcode live in **Settings** (gear icon, or tray icon → Set
 The version each device is running shows next to **FauxNotes** in the top left.
 
 **Upgrading:** quit FauxNotes, replace the program files, and keep `notes`, `settings.json` and `tls` (so tablets keep their sharing setup).
+
+## Offline use
+
+Do this once per tablet or phone, on your home Wi-Fi:
+
+1. Gear icon → **Offline use** → **Set up**, and follow the certificate steps (the same setup as [sharing](#sharing)).
+2. Tap **Add to Home screen** from the secure version.
+3. Leave the library open until Settings → **Offline use** says **Ready**.
+
+- The PC can then stay off. New notes are kept on the device and sync the next time it sees the PC.
+- Until they sync, notes exist only on that device: clearing the browser's data or uninstalling the browser deletes them.
+- Locked notes and removing folders still need the PC.
+- Keep the PC's IP address fixed (reserve it in your router). The secure address uses it, and offline notes stay with that address.
 
 ## Sharing
 
@@ -115,6 +129,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 | Can't change port: notes queued | Let the **Queued** notes sync first. |
 | My finger doesn't write | A pen was used, so fingers scroll. Tap the **hand** button. |
 | Strokes turn into shapes when I pause | Turn off Settings → Shapes → **Snap shapes** on that device. |
+| Ink looks speckled or broken up | That's the ballpoint look. Turn it off in Settings → Ink on that device. |
 | Ink too faint or too dark | Settings → Pen pressure → **Calibrate** on that device, or **Reset** it. |
 | Forgot the PIN for locked notes | On the PC: Settings → Locked notes → **Reset PIN**. Notes stay locked; the next one you open asks for a new PIN. |
 | Share only downloads the PDF | Use Chrome or Samsung Internet and do the one-time [sharing setup](#sharing). |

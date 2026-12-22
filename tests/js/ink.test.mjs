@@ -3,9 +3,13 @@ import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
 import {
   PAGE_W, PAGE_H, drawSegment, drawStroke, prepare, segmentCount, distToSegment, strokeHitsCircle,
-  roundPoint, normalisePressure, widthAt, drawPage, pinchFrame, stepZoom, pageInkBounds, pageSize, touchPolicy,
-  inkAmount, inkColor, pressureCalibration,
+  roundPoint, learnHand, normalisePressure, widthAt, drawPage, pinchFrame, stepZoom, pageInkBounds, pageSize, touchPolicy, isHovering,
+  inkAmount, inkColor, pressureCalibration, changedBounds, drawPageArea, finalSegments, pixelArea, settlePoint,
 } from "../../static/js/ink.js";
+import { PaperGrain } from "../../static/js/grain.js";
+import { NoteModel } from "../../static/js/model.js";
+
+globalThis.document = { createElement: () => createCanvas(1, 1) }; // for the sheet that grain is made on
 
 function rng(seed) {
   let s = seed >>> 0 || 1;
@@ -23,12 +27,13 @@ function randomStroke(r, n) {
   return { color: "#1d4ed8", size: 1 + r() * 8, points: pts };
 }
 
-function pixels(draw) {
+function pixels(draw, grain = null) {
   const c = createCanvas(PAGE_W / 2, PAGE_H / 2);
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.setTransform(0.5, 0, 0, 0.5, 0, 0);
+  ctx.inkGrain = grain;
   prepare(ctx);
   draw(ctx);
   return Buffer.from(ctx.getImageData(0, 0, c.width, c.height).data);
@@ -36,21 +41,92 @@ function pixels(draw) {
 
 test("drawing while the pen moves gives the same picture as a full redraw", () => {
   const r = rng(42);
+  const grain = new PaperGrain();
   for (let trial = 0; trial < 60; trial++) {
+    const paper = trial % 4 > 1 ? grain : null;
     const n = 1 + Math.floor(r() * 40);
-    const full = randomStroke(r, n);
-    const a = pixels((ctx) => drawStroke(ctx, full));
+    const raw = randomStroke(r, n);
+    const settling = trial % 2 === 1;
+    const live = { ...raw, points: [] };
     const b = pixels((ctx) => {
-      // Replay as the app does: a segment per new point, then the tail.
-      const live = { ...full, points: [full.points[0]] };
-      for (let k = 1; k < n; k++) {
-        live.points.push(full.points[k]);
-        drawSegment(ctx, live, live.points.length - 2, false);
+      // Replay as the app does: each segment once it can't change any more, then the rest.
+      let drawn = 0;
+      for (const p of raw.points) {
+        live.points.push(p);
+        if (settling) settlePoint(live.points, live.points.length - 3, 0.5);
+        for (; drawn < finalSegments(live.points.length, settling); drawn++) drawSegment(ctx, live, drawn, false);
       }
-      drawSegment(ctx, live, n === 1 ? 0 : n - 1, true);
-    });
-    assert.ok(a.equals(b), `mismatch for a ${n}-point stroke`);
+      for (; drawn < n; drawn++) drawSegment(ctx, live, drawn, true);
+    }, paper);
+    const a = pixels((ctx) => drawStroke(ctx, live), paper);
+    assert.ok(a.equals(b), `mismatch for a ${n}-point stroke, settling ${settling}`);
   }
+});
+
+test("small fast loops keep their size: the line goes through the pen samples", () => {
+  const ring = Array.from({ length: 13 }, (_, i) => roundPoint(400 + 40 * Math.cos((i * Math.PI) / 3), 400 + 40 * Math.sin((i * Math.PI) / 3), 0.6));
+  const px = pixels((ctx) => drawStroke(ctx, { color: "#000000", size: 4, points: ring }));
+  for (let a = 60; a < 420; a += 15) { // at the samples (every 60 degrees) and between them
+    const at = (r) => px[(Math.floor((400 + r * Math.sin((a * Math.PI) / 180)) / 2) * (PAGE_W / 2) + Math.floor((400 + r * Math.cos((a * Math.PI) / 180)) / 2)) * 4];
+    const darkest = Math.min(at(39), at(40), at(41), at(42));
+    assert.ok(darkest < 140, `no ink at ${a} degrees: ${darkest}`);
+  }
+});
+
+test("settling undoes whole-pixel rounding without moving a sample further than it", () => {
+  const limit = 0.5;
+  const real = Array.from({ length: 80 }, (_, i) => [200 + 60 * Math.cos(i / 6), 200 + 60 * Math.sin(i / 6)]);
+  const rounded = real.map(([x, y]) => [Math.round(x), Math.round(y), 0.5]);
+  const pts = [];
+  for (const p of rounded) {
+    pts.push([...p]);
+    settlePoint(pts, pts.length - 3, limit);
+  }
+  const error = (list) => list.slice(2, -2).reduce((sum, [x, y], i) => sum + Math.hypot(x - real[i + 2][0], y - real[i + 2][1]), 0) / 76;
+  assert.ok(error(pts) < 0.8 * error(rounded), `${error(pts)} vs ${error(rounded)}`);
+  pts.forEach(([x, y], i) => assert.ok(Math.abs(x - rounded[i][0]) <= limit + 0.051 && Math.abs(y - rounded[i][1]) <= limit + 0.051, `sample ${i}`));
+});
+
+test("redrawing only what changed gives the picture of a full redraw", () => {
+  const r = rng(77);
+  const scale = 0.5;
+  const [w, h] = [PAGE_W * scale, PAGE_H * scale];
+  const canvas = () => createCanvas(w, h).getContext("2d");
+  const bytes = (ctx) => Buffer.from(ctx.getImageData(0, 0, w, h).data);
+  const everything = { x: 0, y: 0, w, h };
+  const m = new NoteModel({ id: "2026-12-22-000000-0000", background: "lined" });
+  for (let i = 0; i < 25; i++) m.addStroke(0, { ...randomStroke(r, 1 + Math.floor(r() * 60)), ...(i % 6 === 5 ? { alpha: 0.5, size: 24 } : {}) });
+  const kept = canvas();
+  const redraw = (ctx, area) => drawPageArea(ctx, m.pages[0], "lined", PAGE_W, PAGE_H, "#ffffff", scale, area);
+  redraw(kept, everything);
+  let small = 0;
+  for (let step = 0; step < 90; step++) {
+    const before = m.pages[0].strokes.slice();
+    const pick = Math.floor(r() * before.length);
+    const op = step % 9;
+    const from = before[pick]?.points[0] ?? [300, 300];
+    const path = Array.from({ length: 6 }, (_, i) => [from[0] + i * 9, from[1] + i * 7]);
+    if (op < 4) m.eraseAlongPath(0, path, 12, { snapshot: true, mode: op % 2 ? "stroke" : "precision" });
+    else if (op === 4) m.undo(0);
+    else if (op === 5) m.addStroke(0, randomStroke(r, 30));
+    else if (op === 6) m.recolorStrokes(0, [pick], "#15803d");
+    else if (op === 7) m.moveStrokes(0, [pick], 40, -25);
+    else m.deleteStrokes(0, [pick]);
+    const box = changedBounds(before, m.pages[0].strokes);
+    const area = box && pixelArea(box, scale, w, h);
+    if (area) redraw(kept, area);
+    if (area && area.w * area.h < (w * h) / 20) small++;
+    const full = canvas();
+    redraw(full, everything);
+    const want = bytes(full);
+    // Skia rounds a few edge pixels differently next to a clip; missing or leftover ink would be far off.
+    const off = bytes(kept).reduce((most, v, i) => Math.max(most, Math.abs(v - want[i])), 0);
+    assert.ok(off <= 40, `step ${step}, op ${op}: off by ${off}`);
+  }
+  assert.ok(small > 30, `only ${small} of 90 edits redrew a small area`);
+  assert.equal(changedBounds(m.pages[0].strokes, m.pages[0].strokes.slice()), null);
+  const [a, b] = m.pages[0].strokes;
+  assert.equal(changedBounds([a, b], [b, a]).minX, -Infinity, "a new stacking order redraws everything");
 });
 
 test("a single tap draws a dot", () => {
@@ -160,6 +236,22 @@ test("touchPolicy: pen nearby allows pinch gestures only; palm and pen contact r
   assert.equal(touchPolicy({ pointerType: "pen" }, opts({ activePointerType: "pen" })), "ok");
 });
 
+test("isHovering: only a pressed pen or mouse, or a finger, can draw", () => {
+  const pen = (buttons, pressure) => isHovering({ pointerType: "pen", buttons, pressure });
+  assert.equal(pen(0, 0), true);
+  assert.equal(pen(0, 0.3), false); // Firefox on Android: touching, but no buttons reported
+  assert.equal(pen(1, 0), true); // reported down, but nothing pressed
+  assert.equal(pen(2, 0), true); // side button held in the air
+  assert.equal(pen(1, NaN), true);
+  assert.equal(pen(1, 0.01), false);
+  assert.equal(pen(32, 0.2), false); // eraser end
+  assert.equal(isHovering({ pointerType: "pen", buttons: 1, pressure: 0.004 }, 0.05), true); // grazing the glass
+  assert.equal(isHovering({ pointerType: "pen", buttons: 1, pressure: 0, getCoalescedEvents: () => [{ pressure: 0.3 }] }), false);
+  assert.equal(isHovering({ pointerType: "mouse", buttons: 0, pressure: 0 }), true);
+  assert.equal(isHovering({ pointerType: "mouse", buttons: 1, pressure: 0.5 }), false);
+  assert.equal(isHovering({ pointerType: "touch", buttons: 1, pressure: 0 }), false);
+});
+
 test("ballpoint: firmer is darker, faster is lighter, width barely changes", () => {
   assert.ok(inkAmount(1, 0) > inkAmount(0.5, 0));
   assert.ok(inkAmount(0.5, 0) > inkAmount(0.05, 0));
@@ -195,6 +287,24 @@ test("ballpoint line is continuous while pressure changes", () => {
   assert.ok(darkest(620) < darkest(70));
 });
 
+test("the same hand writes the same line whatever scale its pen reports pressure on", () => {
+  const learn = (strokes) => strokes.reduce(learnHand, null);
+  const word = Array.from({ length: 40 }, (_, i) => 0.45 + 0.1 * Math.sin(i / 3));
+  const strong = learn(Array(30).fill(word));
+  const weak = learn(Array(30).fill(word.map((p) => p * 0.3)));
+  for (const p of [0.2, 0.35, 0.45]) {
+    const [a, b] = [normalisePressure("pen", p, null, null, strong), normalisePressure("pen", p * 0.3, null, null, weak)];
+    assert.ok(Math.abs(a - b) < 0.02, `${p}: ${a} and ${b}`);
+  }
+  assert.equal(normalisePressure("pen", 1, null, null, weak), 1);
+  assert.equal(normalisePressure("pen", 1, null, null, { usual: 1, strokes: 5 }), normalisePressure("pen", 0.5, null, null, { usual: 0.5, strokes: 5 }), "a pen without real pressure");
+  assert.equal(normalisePressure("pen", 0.3, null, { lo: 0.1, hi: 0.5 }, strong), normalisePressure("pen", 0.3, null, { lo: 0.1, hi: 0.5 }), "a calibration wins");
+  assert.equal(normalisePressure("mouse", 0.9, null, null, strong), 0.5);
+  assert.equal(learnHand(null, [0.4, 0.4]), null, "a dot teaches nothing");
+  const once = learnHand(strong, Array(40).fill(0.95));
+  assert.ok(once.usual - strong.usual < 0.05, "one heavy stroke changes little");
+});
+
 test("pressure calibration stretches a stylus's own range", () => {
   const light = Array.from({ length: 60 }, (_, i) => 0.2 + (i % 10) * 0.01);
   const firm = Array.from({ length: 60 }, (_, i) => 0.5 + (i % 10) * 0.02);
@@ -207,22 +317,42 @@ test("pressure calibration stretches a stylus's own range", () => {
   assert.equal(pressureCalibration([], firm), null);
 });
 
-test("kept stroke outlines draw exactly like live ink, and never go stale", async () => {
+/** The same ink to the eye: edges may be a touch cleaner where pieces of line are joined. */
+function assertAlike(got, want, what) {
+  let [ink, more, far] = [0, 0, 0];
+  for (let i = 0; i < want.length; i += 4) {
+    ink += 255 - want[i + 1];
+    more += want[i + 1] - got[i + 1];
+    if (Math.abs(want[i + 1] - got[i + 1]) > 90) far++;
+  }
+  assert.ok(Math.abs(more) < ink * 0.08 && far * 255 < ink * 0.01, `${what}: ${((100 * more) / ink).toFixed(1)}% more ink, ${far} pixels far off`);
+}
+
+test("kept stroke outlines look like live ink, join like pieces, and never go stale", async () => {
   const { Path2D } = await import("@napi-rs/canvas");
-  globalThis.Path2D = Path2D;
+  let shapes = 0;
+  globalThis.Path2D = class extends Path2D { constructor() { super(); shapes++; } };
   try {
     const r = rng(9);
+    const grain = new PaperGrain();
     for (let trial = 0; trial < 20; trial++) {
       const s = randomStroke(r, 2 + Math.floor(r() * 30));
+      const grained = pixels((ctx) => drawStroke(ctx, s, true), grain);
       const live = pixels((ctx) => { for (let i = 0; i < segmentCount(s.points.length); i++) drawSegment(ctx, s, i, true); });
-      assert.ok(pixels((ctx) => drawStroke(ctx, s)).equals(live), `first draw, trial ${trial}`);
-      assert.ok(pixels((ctx) => drawStroke(ctx, s)).equals(live), `from the kept outline, trial ${trial}`);
+      assertAlike(pixels((ctx) => drawStroke(ctx, s)), live, `first draw, trial ${trial}`);
+      assertAlike(pixels((ctx) => drawStroke(ctx, s)), live, `from the kept outline, trial ${trial}`);
+      for (const kept of [false, true]) assertAlike(pixels((ctx) => drawStroke(ctx, s), grain), grained, `on grain, kept ${kept}, trial ${trial}`);
+      assertAlike(pixels((ctx) => drawStroke(ctx, s)), live, `without grain again, trial ${trial}`);
       // Edited in place: must redraw from the new points, not the kept outline.
       for (const pt of s.points) pt[0] += 40;
       s.color = "#dc2626";
       const moved = pixels((ctx) => { for (let i = 0; i < segmentCount(s.points.length); i++) drawSegment(ctx, s, i, true); });
-      assert.ok(pixels((ctx) => drawStroke(ctx, s)).equals(moved), `after an edit, trial ${trial}`);
+      assertAlike(pixels((ctx) => drawStroke(ctx, s)), moved, `after an edit, trial ${trial}`);
     }
+    const steady = { color: "#111827", size: 3, points: Array.from({ length: 200 }, (_, i) => roundPoint(100 + i * 4, 300 + Math.sin(i / 9) * 60, 0.4)) };
+    shapes = 0;
+    pixels((ctx) => { drawStroke(ctx, steady); drawStroke(ctx, steady); }, grain);
+    assert.ok(shapes < 40, `an even line of 200 samples took ${shapes} shapes`);
   } finally {
     delete globalThis.Path2D;
   }

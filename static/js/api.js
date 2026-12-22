@@ -39,7 +39,12 @@ export function onApiFailure(fn) {
   failureHook = fn;
 }
 
-export async function api(method, url, body, { timeout = 30000 } = {}) {
+/** False once a request fails to reach the PC, until one gets through again. */
+export let pcReachable = true;
+
+/** `hasFallback`: this device can do it alone, so don't wait again for a PC that just didn't answer. */
+export async function api(method, url, body, { timeout = 30000, hasFallback = false } = {}) {
+  if (hasFallback && !pcReachable) throw new NetworkError("Can't reach your PC");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   let res;
@@ -53,7 +58,9 @@ export async function api(method, url, body, { timeout = 30000 } = {}) {
       signal: controller.signal,
       cache: "no-store",
     });
+    pcReachable = true;
   } catch (err) {
+    pcReachable = false;
     failureHook?.(`${method} ${url} failed: ${err?.name}: ${err?.message}`);
     throw new NetworkError(err && err.name === "AbortError" ? "The PC took too long to answer" : "Can't reach your PC");
   } finally {

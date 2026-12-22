@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { buildPdf } from "../../static/js/pdf.js";
 import { NoteModel, MAX_PAGES, cleanFolderPath, folderView, isUsableStroke, modelFromDraft } from "../../static/js/model.js";
 import { MemoryVaultBackend, OfflineVault, detectMobileBrowser, installInstructions, isAndroidDevice, isLocalNoteId, isMobileOrTabletDevice, shouldShowInstallPrompt } from "../../static/js/offline.js";
 import { deglitchStrokeStart, detectShape, hexToHsv, hsvToHex, isPalmTouch, normalizeHex, pointInPolygon, shouldRejectTouch, smoothPoint, splitStrokeByCircle, strokeInLasso } from "../../static/js/ink.js";
@@ -671,42 +673,40 @@ test("Browser-agnostic mobile Home screen prompt detection and tailored guides",
   assert.equal(shouldShowInstallPrompt({ isMobile: true, isStandalone: false, promptEnabled: true, dismissed: true }), false);
 });
 
-test("OfflineVault LRU pruning bounds clean cached strokes while preserving dirty notes", async () => {
+test("OfflineVault keeps every unlocked note and lists the ones still to download", async () => {
   const v = new OfflineVault(new MemoryVaultBackend());
-  const sampleStrokes = { format: 1, pages: [{ strokes: [{ id: "s1", color: "#111827", size: 3, points: [[1, 1, 0.5]] }] }] };
+  const strokes = { format: 1, pages: [{ strokes: [S(1)] }] };
+  const meta = (i, extra = {}) => ({ id: `n${i}`, title: `Note ${i}`, updated: "2026-12-16T00:00:00Z", revision: 1, ...extra });
+  const list = Array.from({ length: 120 }, (_, i) => meta(i));
+  await v.cacheLibraryList([...list, meta("locked", { locked: true })]);
+  assert.equal((await v.notesToDownload()).length, 120, "locked notes are never downloaded");
+  for (const m of list) await v.cacheNote(m.id, m, strokes);
+  assert.deepEqual(await v.notesToDownload(), []);
+  assert.deepEqual((await v.getNote("n0")).strokes, strokes, "old notes are not dropped");
 
-  // Create 5 clean cached notes with increasing timestamps
-  for (let i = 1; i <= 5; i++) {
-    await v._db.put({
-      id: `clean-${i}`,
-      meta: { id: `clean-${i}`, title: `Note ${i}`, updated: `2026-12-16T0${i}:00:00Z`, pinned: false, folder: "" },
-      strokes: sampleStrokes,
-      dirty: false,
-      isLocalOnly: false,
-      deleted: false,
-      updatedAt: i * 1000,
-    });
-  }
-  // Plus 1 dirty offline note with an older timestamp -> must NEVER be pruned!
-  await v._db.put({
-    id: "local-dirty",
-    meta: { id: "local-dirty", title: "Dirty", updated: "2026-12-15T00:00:00Z", pinned: false, folder: "" },
-    strokes: sampleStrokes,
-    dirty: true,
-    isLocalOnly: true,
-    deleted: false,
-    updatedAt: 100,
-  });
+  // The PC has a newer n0: keep the old strokes until the new ones arrive.
+  await v.cacheLibraryList([meta(0, { revision: 2 }), ...list.slice(1)]);
+  assert.deepEqual(await v.notesToDownload(), ["n0"]);
+  assert.deepEqual((await v.getNote("n0")).strokes, strokes);
+});
 
-  const pruned = await v.pruneCleanStrokes(2);
-  assert.equal(pruned, 3);
-  // 2 newest clean notes keep strokes; 3 oldest clean notes keep meta with strokes=null
-  assert.ok((await v.getNote("clean-5")).strokes !== null);
-  assert.ok((await v.getNote("clean-4")).strokes !== null);
-  assert.equal((await v.getNote("clean-1")).strokes, null);
-  assert.equal((await v.getNote("clean-1")).meta.title, "Note 1");
-  // Dirty note is untouched
-  assert.ok((await v.getNote("local-dirty")).strokes !== null);
+test("offline shell lists every script, so none is missing without the PC", () => {
+  const sw = readFileSync(new URL("../../static/sw.js", import.meta.url), "utf8");
+  for (const f of readdirSync(new URL("../../static/js/", import.meta.url))) assert.ok(sw.includes(`"/static/js/${f}"`), f);
+});
+
+test("buildPdf: every xref offset points at its object", async () => {
+  const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const blob = buildPdf([{ jpg, w: 1240, h: 1754 }, { jpg, w: 1754, h: 1240 }], "Caf\u00e9 (1)");
+  const pdf = Buffer.from(await blob.arrayBuffer()).toString("latin1");
+  assert.ok(pdf.startsWith("%PDF-1.4\n") && pdf.endsWith("%%EOF\n"));
+  const xref = Number(pdf.match(/startxref\n(\d+)/)[1]);
+  assert.ok(pdf.startsWith("xref\n0 10\n", xref));
+  const offsets = [...pdf.slice(xref).matchAll(/(\d{10}) 00000 n/g)].map((x) => Number(x[1]));
+  assert.equal(offsets.length, 9);
+  offsets.forEach((off, i) => assert.ok(pdf.startsWith(`${i + 1} 0 obj\n`, off)));
+  assert.ok(pdf.includes("/Title (Caf?  1 )"));
+  assert.ok(pdf.includes("[0 0 841.89 595.28]"), "landscape page");
 });
 
 test("eraseAlongPath batches multi-step precision and whole-stroke erasing cleanly", () => {
@@ -915,4 +915,29 @@ test("a wobbly circle never snaps to a rectangle; a shaky rectangle still does",
     pts.push([100 + j(), 100 + j(), 0.5]);
     assert.equal(detectShape(pts)?.kind, "rectangle", `trial ${trial}`);
   }
+});
+
+test("two syncs started together upload a note written offline only once", async () => {
+  const src = readFileSync(new URL("../../static/js/app.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const vault = new OfflineVault(new MemoryVaultBackend());
+  await vault.createOfflineNote({ title: "Train" });
+  const sent = [];
+  const noop = () => {};
+  const env = {
+    state: { syncingOffline: false, model: null }, vault, modelFromDraft, isLocalNoteId,
+    api: async (method, url, body) => {
+      sent.push(`${method} ${url}`);
+      return { id: "pc-1", title: body?.title, revision: sent.length };
+    },
+    addPageImages: async () => {}, refreshPendingCount: async () => {}, loadLibrary: async () => {},
+    updateLiveUi: noop, clearBackup: noop, toast: noop, $: () => ({ hidden: true }),
+  };
+  const code = src.match(/^async function syncOfflineQueue\([\s\S]*?^}\n/m)[0];
+  const sync = new Function(...Object.keys(env), `${code}\nreturn syncOfflineQueue;`)(...Object.values(env));
+  const synced = await Promise.all([sync(), sync()]); // the library and the live connection both start one
+  assert.deepEqual(sent, ["GET /api/health", "POST /api/notes", "PUT /api/notes/pc-1"]);
+  assert.deepEqual(synced, [1, 0]);
+  assert.equal(await vault.getPendingCount(), 0);
+  assert.equal(await sync(), 0, "nothing left to do");
+  assert.equal(sent.length, 3);
 });

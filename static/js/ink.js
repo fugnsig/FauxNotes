@@ -29,7 +29,7 @@ export function inkAmount(pressure, speed = 0) {
 }
 
 const rgbCache = new Map();
-function rgbOf(hex) {
+export function rgbOf(hex) {
   let v = rgbCache.get(hex);
   if (!v) {
     const h = /^#[0-9a-f]{6}$/i.test(hex) ? hex : "#000000";
@@ -57,7 +57,34 @@ export function inkColor(color, paper, amount) {
   return out;
 }
 
+const CORE = 0.68; // width of a line's core, which presses hardest on the paper
+
+/** Fill or line style for `amount` of ink: broken up by the paper's grain if the context has one, else paler. */
+function inkStyle(ctx, color, amount, core = false) {
+  return ctx.inkGrain?.style(color, amount, core) ?? inkColor(color, ctx.inkPaper || "#ffffff", amount);
+}
+
 const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+
+/**
+ * Control point that takes the curve through pen sample `i` instead of only towards it, which would
+ * shrink small, fast loops such as a cursive "e". Repeated points mark a deliberate sharp corner.
+ */
+function through(pts, i) {
+  const p = pts[i];
+  const a = pts[i - 1];
+  const b = pts[i + 1];
+  if (!a || !b) return p;
+  const ax = a[0] - p[0];
+  const ay = a[1] - p[1];
+  const bx = b[0] - p[0];
+  const by = b[1] - p[1];
+  const la = Math.hypot(ax, ay);
+  const lb = Math.hypot(bx, by);
+  if (la < 0.3 || lb < 0.3) return p;
+  const k = (la * lb) / (la + lb) / 3; // ruled by the shorter step, so uneven steps never overshoot
+  return [p[0] - k * (ax / la + bx / lb), p[1] - k * (ay / la + by / lb), p[2]];
+}
 
 /** Add a tapered capsule (two circles joined by their outer tangents) to the current path. */
 function capsule(ctx, x0, y0, r0, x1, y1, r1) {
@@ -105,28 +132,29 @@ function sampleAt(a, c, b, t, size) {
 export function drawSegment(ctx, stroke, i, final) {
   const pts = stroke.points;
   const n = pts.length;
-  const paper = ctx.inkPaper || "#ffffff";
   if (n === 1) {
     if (!final) return;
     const [x, y, p] = pts[0];
-    ctx.fillStyle = inkColor(stroke.color, paper, inkAmount(p, 0));
-    ctx.beginPath();
-    ctx.arc(x, y, widthAt(stroke.size, p) / 2, 0, Math.PI * 2);
-    ctx.fill();
+    for (const core of ctx.inkGrain ? [false, true] : [false]) {
+      ctx.fillStyle = inkStyle(ctx, stroke.color, inkAmount(p, 0), core);
+      ctx.beginPath();
+      ctx.arc(x, y, (widthAt(stroke.size, p) / 2) * (core ? CORE : 1), 0, Math.PI * 2);
+      ctx.fill();
+    }
     return;
   }
   // A quadratic curve from a, bent towards c, ending at b (a straight line for the two ends).
   let a, b, c;
   if (i === 0) {
     a = pts[0];
-    b = mid(pts[0], pts[1]);
+    b = mid(pts[0], through(pts, 1));
     c = mid(a, b);
   } else if (i < n - 1) {
-    a = mid(pts[i - 1], pts[i]);
-    c = pts[i];
-    b = mid(pts[i], pts[i + 1]);
+    c = through(pts, i);
+    a = mid(through(pts, i - 1), c);
+    b = mid(c, through(pts, i + 1));
   } else {
-    a = mid(pts[n - 2], pts[n - 1]);
+    a = mid(through(pts, n - 2), pts[n - 1]);
     b = pts[n - 1];
     c = mid(a, b);
   }
@@ -142,20 +170,27 @@ export function drawSegment(ctx, stroke, i, final) {
   }
   // A ballpoint drops a little extra ink where it first touches down.
   const amount = sum / count + (i === 0 ? 0.08 : i === 1 ? 0.04 : 0);
-  ctx.fillStyle = inkColor(stroke.color, paper, amount);
   const ra = widthAt(stroke.size, a[2]);
   const rb = widthAt(stroke.size, b[2]);
   const rc = widthAt(stroke.size, c[2]);
-  if (Math.max(ra, rb, rc) - Math.min(ra, rb, rc) < 0.4) {
-    // Width barely changes here: a plain round-capped line looks the same and is much cheaper.
-    ctx.strokeStyle = ctx.fillStyle;
-    ctx.lineWidth = (ra + rb + 2 * rc) / 4;
+  const line = (core) => {
+    const style = inkStyle(ctx, stroke.color, amount, core);
+    const width = ((ra + rb + 2 * rc) / 4) * (core ? CORE : 1);
+    if (ctx.joinLine?.(core, style, width, c, b)) return;
+    ctx.strokeStyle = style;
+    ctx.lineWidth = width;
     ctx.beginPath();
     ctx.moveTo(a[0], a[1]);
     ctx.quadraticCurveTo(c[0], c[1], b[0], b[1]);
     ctx.stroke();
+  };
+  if (ctx.inkGrain) line(true);
+  if (Math.max(ra, rb, rc) - Math.min(ra, rb, rc) < 0.4) {
+    // Width barely changes here: a plain round-capped line looks the same and is much cheaper.
+    line(false);
     return;
   }
+  ctx.fillStyle = inkStyle(ctx, stroke.color, amount);
   const l1 = Math.hypot(c[0] - a[0], c[1] - a[1]);
   const l2 = Math.hypot(b[0] - c[0], b[1] - c[1]);
   const steps = clamp(Math.ceil((l1 + l2) / STEP), 1, MAX_STEPS);
@@ -197,13 +232,17 @@ export function drawSegment(ctx, stroke, i, final) {
   ctx.fill();
 }
 
-/**
- * Number of segments in a finished stroke: the lead-in, one curve per inner
- * point, and the tail. While the pen moves with n points, segments 0..n-2
- * are already final; the tail (n-1) is drawn when the pen lifts.
- */
+/** Number of segments in a finished stroke: the lead-in, one curve per inner point, and the tail. */
 export function segmentCount(n) {
   return n <= 1 ? 1 : n;
+}
+
+/**
+ * How many of a growing stroke's segments can no longer change: each depends on the two samples
+ * after it, and with `settling` those must be settled too (see settlePoint).
+ */
+export function finalSegments(n, settling = false) {
+  return Math.max(0, n - (settling ? 4 : 2));
 }
 
 /** Get a context ready for ink. Give the paper colour when it is known: light ink is mixed towards it. */
@@ -211,6 +250,7 @@ export function prepare(ctx, paper) {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   if (paper) ctx.inkPaper = normalizeHex(paper) || "#ffffff";
+  if (ctx.inkGrain) ctx.imageSmoothingEnabled = false; // or the grain blurs
 }
 
 /** Draw a whole stroke. `live`: it is still growing, so don't keep its outline. */
@@ -249,8 +289,8 @@ export function drawStroke(ctx, stroke, live = false) {
     for (let i = 0; i < segmentCount(n); i++) drawSegment(ctx, stroke, i, true);
     return;
   }
-  for (const [isLine, style, width, path] of ops) {
-    if (isLine) {
+  for (const { style, width, path } of ops) {
+    if (width) {
       ctx.strokeStyle = style;
       ctx.lineWidth = width;
       ctx.stroke(path);
@@ -262,9 +302,10 @@ export function drawStroke(ctx, stroke, live = false) {
 }
 
 // A finished stroke's outline is worked out once and kept, so redraws (undo, zoom, page
-// turns, live updates) only fill ready-made shapes. It is recorded from drawSegment itself,
-// so the cached ink is exactly what was drawn live.
+// turns, live updates) only fill ready-made shapes. It is recorded from drawSegment itself, so it
+// looks like the ink drawn live, but like pieces of line are joined: far fewer shapes to draw.
 const outlineCache = new WeakMap();
+const SAME_WIDTH = 0.12; // page units: too small a step to see
 
 function outlineOps(ctx, stroke) {
   if (typeof Path2D === "undefined") return null;
@@ -274,11 +315,22 @@ function outlineOps(ctx, stroke) {
   // In-place edits (moving, recolouring) change one of these, so a stale outline is never used.
   const key = `${n}|${pts[0]}|${pts[n >> 1]}|${pts[n - 1]}|${stroke.color}|${stroke.size}|${paper}`;
   const hit = outlineCache.get(stroke);
-  if (hit && hit.points === pts && hit.key === key) return hit.ops;
-  const ops = [];
+  const patterns = ctx.inkGrain?.patterns;
+  if (hit && hit.points === pts && hit.key === key && hit.patterns === patterns) return hit.ops;
+  const ops = []; // { style, width (0: a filled shape), path }
   let path = null;
+  const lines = [null, null]; // the line being built along the edge, and along the core
+  let core = 0;
   const rec = {
+    joinLine(isCore, style, width, c, b) {
+      core = Number(isCore);
+      const line = lines[core];
+      if (line?.style !== style || Math.abs(line.width - width) > SAME_WIDTH) return false;
+      line.path.quadraticCurveTo(c[0], c[1], b[0], b[1]);
+      return true;
+    },
     inkPaper: paper,
+    inkGrain: ctx.inkGrain,
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
@@ -288,11 +340,14 @@ function outlineOps(ctx, stroke) {
     arc(x, y, r, a0, a1, ccw) { path.arc(x, y, r, a0, a1, ccw); },
     quadraticCurveTo(cx, cy, x, y) { path.quadraticCurveTo(cx, cy, x, y); },
     closePath() { path.closePath(); },
-    fill() { ops.push([false, this.fillStyle, 0, path]); },
-    stroke() { ops.push([true, this.strokeStyle, this.lineWidth, path]); },
+    fill() {
+      ops.push({ style: this.fillStyle, width: 0, path });
+      lines[0] = null; // the edge isn't one line here
+    },
+    stroke() { ops.push((lines[core] = { style: this.strokeStyle, width: this.lineWidth, path })); },
   };
   for (let i = 0; i < segmentCount(n); i++) drawSegment(rec, stroke, i, true);
-  outlineCache.set(stroke, { points: pts, key, ops });
+  outlineCache.set(stroke, { points: pts, key, ops, patterns });
   return ops;
 }
 
@@ -345,6 +400,92 @@ export function drawPage(ctx, page, background, w = PAGE_W, h = PAGE_H, paper = 
   drawBackground(ctx, background, w, h, paper);
   prepare(ctx, paper);
   for (const s of page.strokes) drawStroke(ctx, s);
+}
+
+/** Canvas pixels covered by a box in page units plus `pad`, or null if it is off the canvas. */
+export function pixelArea(box, scale, width, height, pad = 0) {
+  const x = Math.max(0, Math.floor((box.minX - pad) * scale));
+  const y = Math.max(0, Math.floor((box.minY - pad) * scale));
+  const w = Math.min(width, Math.ceil((box.maxX + pad) * scale)) - x;
+  const h = Math.min(height, Math.ceil((box.maxY + pad) * scale)) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+/** Smallest area holding both; either may be null. */
+export function joinAreas(a, b) {
+  if (!a || !b) return a || b;
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+const inkPad = (stroke) => stroke.size * 0.6 + 2; // from a stroke's line to the edge of its ink
+
+/** Redraw one `area` (canvas pixels) of a page and leave the rest alone. Returns how many strokes it took. */
+export function drawPageArea(ctx, page, background, w, h, paper, scale, area) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.beginPath();
+  ctx.rect(area.x, area.y, area.w, area.h);
+  ctx.clip();
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawBackground(ctx, background, w, h, paper);
+  prepare(ctx, paper);
+  let count = 0;
+  for (const s of page.strokes) {
+    const b = s._bounds || (s._bounds = strokeBounds(s));
+    const pad = inkPad(s);
+    if ((b.maxX + pad) * scale <= area.x || (b.minX - pad) * scale >= area.x + area.w
+      || (b.maxY + pad) * scale <= area.y || (b.minY - pad) * scale >= area.y + area.h) continue;
+    drawStroke(ctx, s);
+    count++;
+  }
+  ctx.restore();
+  return count;
+}
+
+/**
+ * Box around everything drawn differently in two versions of a page's strokes; null if nothing is.
+ * Pen samples are compared, not whole strokes, so rubbing out a spot in a long cursive word only
+ * touches that spot.
+ */
+export function changedBounds(before, after) {
+  const had = new Set(before);
+  const has = new Set(after);
+  const kept = after.filter((s) => had.has(s));
+  // Each sample of the strokes found in one version only, with all that decides how it is drawn.
+  const look = (strokes, other) => {
+    const seen = new Map();
+    let below = 0;
+    for (const s of strokes) {
+      if (!other.has(s)) s.points.forEach((p, i) => seen.set(p, [s.points[i - 1], s.points[i + 1], below, s.color, s.size, s.alpha]));
+      else if (s !== kept[below++]) return null; // the order changed
+    }
+    return seen;
+  };
+  const was = look(before, has);
+  const is = look(after, had);
+  if (!was) return { minX: -Infinity, minY: -Infinity, maxX: Infinity, maxY: Infinity };
+  let box = null;
+  for (const [strokes, other, mine, theirs] of [[before, has, was, is], [after, had, is, was]]) {
+    for (const s of strokes) {
+      if (other.has(s)) continue;
+      const pad = inkPad(s);
+      s.points.forEach((p, i) => {
+        const a = mine.get(p);
+        const b = theirs.get(p);
+        if (b && a.every((v, k) => v === b[k])) return;
+        // A sample shapes the line up to three samples away on either side.
+        const near = strokeBounds({ points: s.points.slice(Math.max(0, i - 4), i + 5) });
+        box ||= { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+        box.minX = Math.min(box.minX, near.minX - pad);
+        box.minY = Math.min(box.minY, near.minY - pad);
+        box.maxX = Math.max(box.maxX, near.maxX + pad);
+        box.maxY = Math.max(box.maxY, near.maxY + pad);
+      });
+    }
+  }
+  return box;
 }
 
 /** Tight bounding box of all ink on a page (with padding), or null if blank. */
@@ -402,13 +543,17 @@ export function distToSegment(px, py, ax, ay, bx, by) {
   return Math.hypot(px - cx, py - cy);
 }
 
+/** Box around a stroke's line, which swings a little wider than its samples in tight turns. */
 export function strokeBounds(stroke) {
+  const pts = stroke.points;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const [x, y] of stroke.points) {
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    const [cx, cy] = through(pts, i);
+    minX = Math.min(minX, x, cx);
+    minY = Math.min(minY, y, cy);
+    maxX = Math.max(maxX, x, cx);
+    maxY = Math.max(maxY, y, cy);
   }
   return { minX, minY, maxX, maxY };
 }
@@ -551,19 +696,61 @@ export function roundPoint(x, y, p) {
 }
 
 /**
+ * Firefox on Android rounds pen positions to whole pixels, which puts small flats and corners in a
+ * curve. Once the two samples after it are known, move sample `i` by at most `limit` (the size of
+ * that rounding) towards the smooth curve through its neighbours.
+ */
+export function settlePoint(points, i, limit) {
+  if (i < 2 || i > points.length - 3) return;
+  const p = points[i];
+  const settle = (k) => {
+    const fit = (4 * (points[i - 1][k] + points[i + 1][k]) - points[i - 2][k] - points[i + 2][k] - 6 * p[k]) / 16;
+    return p[k] + clamp(fit, -limit, limit);
+  };
+  points[i] = roundPoint(settle(0), settle(1), p[2]);
+}
+
+const USUAL = 0.55; // what the pressure someone usually writes with becomes, whatever pen they hold
+
+/**
+ * Get to know the hand holding the pen: { usual (raw pressure), strokes }. Pens report very different
+ * numbers for the same force, so nothing can be judged by the number alone.
+ */
+export function learnHand(hand, pressures) {
+  if (pressures.length < 8) return hand;
+  const middle = [...pressures].sort((a, b) => a - b)[pressures.length >> 1];
+  const strokes = Math.min((hand?.strokes ?? 0) + 1, 100); // settles quickly, then changes slowly
+  const usual = hand ? hand.usual + (middle - hand.usual) / strokes : middle;
+  return { usual: Math.round(usual * 1000) / 1000, strokes };
+}
+
+/**
  * Convert a raw pointer pressure into the value we store. `calibration` ({lo, hi}) is this
  * device's light and firm pressure, so every stylus uses the full range.
  */
-export function normalisePressure(pointerType, pressure, previous, calibration = null) {
+export function normalisePressure(pointerType, pressure, previous, calibration = null, hand = null) {
   let p;
   if (pointerType === "pen") {
-    if (pressure > 0 && calibration) p = (pressure - calibration.lo) / (calibration.hi - calibration.lo);
-    else p = pressure > 0 ? pressure : previous ?? 0.5;
+    if (!(pressure > 0)) p = previous ?? 0.5;
+    else if (calibration) p = (pressure - calibration.lo) / (calibration.hi - calibration.lo);
+    else if (!hand) p = pressure;
+    else if (pressure <= hand.usual) p = (USUAL * pressure) / hand.usual;
+    else p = USUAL + ((1 - USUAL) * (pressure - hand.usual)) / (1 - hand.usual);
   } else {
     p = 0.5; // mice and fingers have no real pressure
   }
   if (previous !== undefined && previous !== null) p = previous * 0.35 + p * 0.65; // light jitter smoothing without lag
   return Math.min(Math.max(p, 0.05), 1);
+}
+
+/**
+ * True if a pen or mouse is not pressed. Only pressure tells for a pen: Firefox on Android can
+ * report no buttons while it touches, and a side button can be held in the air. A pen pressed no
+ * harder than `minPressure` counts as hovering too.
+ */
+export function isHovering(ev, minPressure = 0) {
+  if (ev.pointerType !== "pen") return ev.pointerType === "mouse" && ev.buttons === 0;
+  return !(ev.pressure > minPressure) && !(ev.getCoalescedEvents?.() || []).some((s) => s.pressure > minPressure);
 }
 
 /**

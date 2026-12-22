@@ -262,8 +262,8 @@
 
   <dialog id="secure-dialog" class="dialog connect-dialog" aria-labelledby="secure-title">
     <form method="dialog">
-      <h2 id="secure-title">Turn on sharing on this device</h2>
-      <p>Email, WhatsApp, Messages, Drive and the other share options need FauxNotes' secure address. Set it up once:</p>
+      <h2 id="secure-title">Set up offline use and sharing</h2>
+      <p>Opening FauxNotes without your PC, and sharing to email, WhatsApp, Drive and more, need its secure address. Set it up once:</p>
       <ol class="connect-steps">
         <li><a class="btn btn-small" href="/api/connect/ca.crt">Download the certificate</a></li>
         <li>Install it.<br>
@@ -273,7 +273,7 @@
       </ol>
       <p class="connect-tip">The certificate only works for FauxNotes on your home network, not for other web sites.</p>
       <div class="dialog-actions">
-        <button value="pdf" class="btn" type="submit">Just download the PDF</button>
+        <button id="secure-pdf" value="pdf" class="btn" type="submit">Just download the PDF</button>
         <button value="cancel" class="btn" type="submit">Cancel</button>
         <button value="secure" class="btn btn-primary" type="submit">Open secure version</button>
       </div>
@@ -337,6 +337,13 @@
       </div>
       <div class="settings-section">
         <div class="settings-section-head">
+          <span>Offline use</span>
+          <button id="settings-offline-setup" class="btn btn-small" type="button" hidden>Set up</button>
+        </div>
+        <div id="settings-offline-info" class="settings-hint" role="status"></div>
+      </div>
+      <div class="settings-section">
+        <div class="settings-section-head">
           <span>Pen pressure</span>
           <button id="settings-calibrate" class="btn btn-small" type="button">Calibrate</button>
         </div>
@@ -351,6 +358,16 @@
           <span>Snap shapes: hold still at the end of a stroke to turn it into a line, circle or rectangle</span>
         </label>
         <div class="settings-hint">Applies to this device.</div>
+      </div>
+      <div class="settings-section">
+        <div class="settings-section-head">
+          <span>Ink</span>
+        </div>
+        <label class="toggle-row">
+          <input id="settings-ballpoint" type="checkbox" checked>
+          <span>Ballpoint look: light strokes catch only the tips of the paper's grain</span>
+        </label>
+        <div class="settings-hint">Off: smooth, clean lines. Applies to this device; PDFs are always smooth.</div>
       </div>
       <div class="settings-section">
         <div class="settings-section-head">
@@ -483,7 +500,7 @@
     <form method="dialog">
       <h2 id="calibrate-title">Calibrate pen pressure</h2>
       <p id="calibrate-step"></p>
-      <canvas id="calibrate-pad" class="calibrate-pad" width="1000" height="460" aria-label="Writing pad"></canvas>
+      <div class="calibrate-area"><canvas id="calibrate-pad" class="calibrate-pad" width="1000" height="460" aria-label="Writing pad"></canvas></div>
       <p id="calibrate-error" class="settings-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button id="calibrate-reset" class="btn" type="button">Reset</button>
