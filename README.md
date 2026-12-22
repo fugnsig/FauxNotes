@@ -16,6 +16,8 @@
 
 No cloud, no app to install. A small Python server runs in your Windows tray; your tablet or phone opens FauxNotes in its browser over home Wi-Fi.
 
+**Made and tested on** a Lenovo Idea Tab (TB336FU, Android 17) and a Windows PC. Apple devices and software (iPhone, iPad, Mac, Safari) haven't been tested, so FauxNotes may not work properly there.
+
 ```text
   Tablet (Browser)  ──Wi-Fi──►  FauxNotes on your PC  ──►  notes/ folder  ◄──  mcp_server.py  ◄──  Claude
 ```
@@ -73,7 +75,7 @@ Do this once per tablet or phone, on your home Wi-Fi:
 Sharing needs a secure page, so each tablet needs a one-time setup. Share walks you through it:
 
 1. Download the certificate.
-2. Install it. **Android:** Settings → Security → Install a certificate → CA certificate. **iPhone/iPad:** Settings → Profile Downloaded, then turn it on in About → Certificate Trust Settings.
+2. Install it. **Android:** Settings → Security → Install a certificate → CA certificate. **iPhone/iPad** (untested): Settings → Profile Downloaded, then turn it on in About → Certificate Trust Settings.
 3. Tap **Open secure version**. From then on the tablet switches by itself.
 
 - Skip the setup and Share simply downloads the PDF.
