@@ -11,7 +11,7 @@ Layout::
         note.pdf                  every page in one PDF
         transcription.md          optional typed text, saved by Claude
         _pdf/page-01.jpg          JPEG copies used to build the PDF
-      .trash/                     deleted notes are moved here, never erased
+      .trash/                     deleted notes, and deleted pages as one-page notes
 
 Every write goes to a temporary file that is flushed to disk and then
 renamed over the old file, so a crash or power cut leaves either the old
@@ -102,6 +102,14 @@ def page_size(landscape: bool) -> dict[str, int]:
 
 def jpg_name(index: int) -> str:
     return f"page-{index + 1:02d}.jpg"
+
+
+def new_note_id() -> str:
+    return datetime.now().strftime("%Y-%m-%d-%H%M%S-") + secrets.token_hex(2)
+
+
+def _stroke_key(stroke: Any) -> str:
+    return str((isinstance(stroke, dict) and stroke.get("id")) or json.dumps(stroke, sort_keys=True))
 
 
 def is_valid_id(note_id: object) -> bool:
@@ -396,7 +404,7 @@ class NoteStore:
     # ---------------------------------------------------------------- writes
     def create(self, title: str = "", *, folder: str = "", pinned: bool = False) -> dict[str, Any]:
         for _ in range(20):
-            note_id = datetime.now().strftime("%Y-%m-%d-%H%M%S-") + secrets.token_hex(2)
+            note_id = new_note_id()
             note_dir = self.root / note_id
             try:
                 note_dir.mkdir()
@@ -463,6 +471,7 @@ class NoteStore:
                 raise RevisionConflict(meta["revision"])
             page_count = len(payload.pages)
             landscape = payload.landscape if payload.landscape is not None else meta["landscape"]
+            self._keep_deleted_pages(folder, meta, payload)
 
             for index, images in sorted(payload.images.items()):
                 atomic_write(folder / "_pdf" / jpg_name(index), images.jpg)
@@ -516,6 +525,50 @@ class NoteStore:
             # pointing at a page picture that has already been deleted.
             self._remove_pages_from(folder, page_count)
         return self.get_meta(note_id)
+
+    def _keep_deleted_pages(self, folder: Path, meta: dict[str, Any], payload: SavePayload) -> None:
+        """Copy each page this save deletes to the trash, as a one-page note that is
+        restored like a deleted note. Runs before the save writes over any page picture;
+        if the copy fails, so does the save, and the page stays."""
+        # Older versions of the app don't send page_deleted, but fewer pages means the same.
+        if not payload.page_deleted and len(payload.pages) >= meta["page_count"]:
+            return
+        left = {_stroke_key(s.to_json()) for page in payload.pages for s in page}
+        for index, page in enumerate(self.get_strokes(meta["id"])["pages"]):
+            if not page["strokes"] or any(_stroke_key(s) in left for s in page["strokes"]):
+                continue
+            page_id = new_note_id()
+            target = self.root / ".trash" / f"{page_id}__{datetime.now():%Y%m%d-%H%M%S}"
+            target.mkdir(parents=True)
+            try:
+                for sub, name in (("", png_name), ("_pdf", jpg_name), ("_ocr", png_name)):
+                    picture = folder / sub / name(index)
+                    if picture.is_file():
+                        (target / sub).mkdir(exist_ok=True)
+                        shutil.copyfile(picture, target / sub / name(0))
+                atomic_write_json(
+                    target / "strokes.json",
+                    {"format": FORMAT_VERSION, "page_size": meta["page_size"], "pages": [page]},
+                )
+                title = f"{meta['title'][:180]} (page {index + 1})"
+                self._write_pdf(target, 1, title)
+                page_meta = self._meta_dict(
+                    page_id,
+                    title=title,
+                    created=meta["created"],
+                    updated=now_iso(),
+                    revision=meta["revision"],
+                    page_count=1,
+                    background=meta["background"],
+                    folder=meta["folder"],
+                    landscape=meta["landscape"],
+                    paper=meta["paper"],
+                    locked=meta["locked"],
+                )
+                atomic_write_json(target / "note.json", page_meta)
+            except OSError:
+                shutil.rmtree(target, ignore_errors=True)  # the half-made copy; saves are retried
+                raise
 
     def _remove_pages_from(self, folder: Path, page_count: int) -> None:
         for pattern, sub in (("page-*.png", folder), ("page-*.jpg", folder / "_pdf"), ("page-*.png", folder / "_ocr")):

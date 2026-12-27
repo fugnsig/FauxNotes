@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -100,6 +101,78 @@ def test_delete_moves_to_trash(store: NoteStore) -> None:
     assert len(trashed) == 1
     assert trashed[0].name.startswith(nid)
     assert (trashed[0] / "note.json").exists()
+
+
+def _page(*ids: str) -> dict[str, Any]:
+    return {"strokes": [{"color": "#111827", "size": 3, "points": [[1, 2, 0.5], [9, 9, 0.5]], "id": i} for i in ids]}
+
+
+def _save(store: NoteStore, nid: str, pages: list[dict[str, Any]], **extra: Any) -> None:
+    body = payload(len(pages), **extra)
+    body["pages"] = pages
+    store.save(nid, parse_save_payload(body))
+
+
+def _kept_pages(store: NoteStore) -> list[Path]:
+    return list((store.root / ".trash").iterdir())
+
+
+def test_deleted_page_is_kept_and_restores_like_a_deleted_note(store: NoteStore) -> None:
+    nid = store.create()["id"]
+    pages = [_page("a"), _page("b1", "b2"), _page("c")]
+    _save(store, nid, pages, folder="Work", landscape=True)
+    folder = store.folder(nid)
+    for sub in ("", "_ocr"):
+        (folder / sub).mkdir(exist_ok=True)
+        (folder / sub / "page-02.png").write_bytes(b"picture of page 2")
+    # Page 3 moves up, so this save also writes over page 2's picture.
+    _save(store, nid, [pages[0], pages[2]], page_deleted=True)
+    assert store.get_meta(nid)["page_count"] == 2
+
+    (kept,) = _kept_pages(store)
+    restored = kept.rename(store.root / kept.name.split("__")[0])
+    meta = store.get_meta(restored.name)
+    assert (meta["title"], meta["folder"], meta["landscape"]) == ("Test note (page 2)", "Work", True)
+    assert meta["page_count"] == 1
+    assert [s["id"] for s in store.get_strokes(restored.name)["pages"][0]["strokes"]] == ["b1", "b2"]
+    assert (restored / "page-01.png").read_bytes() == b"picture of page 2"
+    assert (restored / "_ocr" / "page-01.png").read_bytes() == b"picture of page 2"
+    check_pdf_structure((restored / "note.pdf").read_bytes(), 1)
+    assert len(store.list_notes()) == 2
+
+
+def test_only_deleted_pages_with_ink_are_kept(store: NoteStore) -> None:
+    nid = store.create()["id"]
+    a, b, blank = _page("a"), _page("b"), _page()
+
+    def save(pages: list[dict[str, Any]], **extra: Any) -> int:
+        _save(store, nid, pages, **extra)
+        return len(_kept_pages(store))
+
+    save([a, b])
+    assert save([b, a]) == 0  # moved
+    assert save([blank, a]) == 0  # cleared
+    assert save([a], page_deleted=True) == 0  # a blank page deleted
+    save([a, b])
+    assert save([a, b], page_deleted=True) == 0  # deleted, then brought back with Undo
+    assert save([a, blank], page_deleted=True) == 1  # deleted and a new page added in one save
+    save([a, b])
+    assert save([a]) == 2  # a device still running the older app doesn't send page_deleted
+
+
+def test_a_page_that_cannot_be_kept_is_not_deleted(store: NoteStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    nid = store.create()["id"]
+    _save(store, nid, [_page("a"), _page("b")])
+
+    def full(*_a: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store_mod.shutil, "copyfile", full)
+    with pytest.raises(OSError, match="disk full"):
+        _save(store, nid, [_page("a")], page_deleted=True)
+    assert store.get_meta(nid)["page_count"] == 2
+    assert len(store.get_strokes(nid)["pages"]) == 2
+    assert _kept_pages(store) == []  # no half-made copy
 
 
 @pytest.mark.parametrize("junk", [b"", b"{", b"\xff\xfe\x00", b"[]", b'{"page_count": "x"}', b"null", b"[" * 100000])

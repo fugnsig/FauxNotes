@@ -81,6 +81,7 @@ class SavePayload:
     pinned: bool | None = None
     landscape: bool | None = None
     paper: str | None = None
+    page_deleted: bool = False
 
 
 def clean_paper(value: Any) -> str:
@@ -318,6 +319,9 @@ def parse_save_payload(raw: Any) -> SavePayload:
     force = raw.get("force", False)
     if not isinstance(force, bool):
         raise ValidationError("force must be true or false")
+    page_deleted = raw.get("page_deleted", False)
+    if not isinstance(page_deleted, bool):
+        raise ValidationError("page_deleted must be true or false")
     folder_val: str | None = clean_folder(raw["folder"]) if "folder" in raw else None
     pinned_val: bool | None = None
     if "pinned" in raw:
@@ -341,4 +345,5 @@ def parse_save_payload(raw: Any) -> SavePayload:
         pinned=pinned_val,
         landscape=landscape_val,
         paper=paper_val,
+        page_deleted=page_deleted,
     )

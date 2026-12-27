@@ -27,6 +27,7 @@ export class NoteModel {
     this.metaDirty = false;
     this.changeCounter = 0;
     this.deletedIds = new Set();
+    this._pageDeleted = 0; // changeCounter at the last page delete the PC hasn't saved yet
   }
 
   get pageCount() {
@@ -317,6 +318,7 @@ export class NoteModel {
       shifted.add(k);
     }
     this.dirtyPages = shifted;
+    this._pageDeleted = this.changeCounter;
     this._metaChange = this.changeCounter;
     this.metaDirty = true;
     return true;
@@ -478,6 +480,7 @@ export class NoteModel {
       folder: this.folder,
       pinned: this.pinned,
       revision: this.revision,
+      page_deleted: this._pageDeleted > 0, // so the PC keeps the page in its trash
       pages: this.pages.map((p) => ({ strokes: p.strokes.map(cleanStroke) })),
     };
   }
@@ -485,6 +488,7 @@ export class NoteModel {
   /** Mark a save as done. Pages changed while it was in flight stay dirty. */
   markSaved(savedPages, savedCounter, revision) {
     this.revision = revision;
+    if (this._pageDeleted <= savedCounter) this._pageDeleted = 0;
     if (this.changeCounter === savedCounter) {
       this.dirtyPages.clear();
       this.metaDirty = false;
@@ -629,6 +633,7 @@ export class NoteModel {
     for (const id of Array.isArray(b.deletedIds) ? b.deletedIds : []) m.deletedIds.add(id);
     m.changeCounter++;
     m._metaChange = m.changeCounter;
+    if (b.page_deleted) m._pageDeleted = m.changeCounter;
     for (let k = 0; k < m.pages.length; k++) {
       m._pageChange[k] = m.changeCounter;
       m.dirtyPages.add(k);

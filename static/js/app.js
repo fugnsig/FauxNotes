@@ -2525,7 +2525,7 @@ async function menuAction(action) {
     const page = state.page;
     const msg = only
       ? "This is the only page, so it will be cleared instead. You can undo this."
-      : `Page ${page + 1} will be removed from this note. Undo brings it back, but only until you leave the note.`;
+      : `Page ${page + 1} will be removed from this note. Undo brings it back until you leave the note. If it was saved to your PC, it stays in the trash folder there for 30 days.`;
     if (await confirmDialog("Delete this page?", msg, only ? "Clear page" : "Delete page")) {
       m.deletePage(page);
       state.page = Math.min(page, m.pageCount - 1);
@@ -2762,10 +2762,10 @@ function updateTrashUi(trash) {
   const days = Number(trash?.retention_days) || 30;
   if (count === 0) {
     badge.textContent = "Empty";
-    info.textContent = `Deleted notes auto-purge after ${days} days.`;
+    info.textContent = `Deleted notes and pages auto-purge after ${days} days.`;
     btn.hidden = true;
   } else {
-    badge.textContent = `${count} note${count === 1 ? "" : "s"} · ${formatBytes(bytes)}`;
+    badge.textContent = `${count} item${count === 1 ? "" : "s"} · ${formatBytes(bytes)}`;
     info.textContent = `Auto-purges after ${days} days. Emptying it now works only on the PC itself.`;
     btn.hidden = false;
   }
@@ -3538,13 +3538,13 @@ function wire() {
   $("#settings-empty-trash").addEventListener("click", async () => {
     const ok = await confirmDialog(
       "Empty trash permanently?",
-      "Every deleted note in notes/.trash will be permanently erased from your PC and cannot be recovered.",
+      "Every deleted note and page in notes/.trash will be permanently erased from your PC and cannot be recovered.",
     );
     if (!ok) return;
     try {
       const res = await api("DELETE", "/api/trash");
       updateTrashUi({ count: 0, bytes: 0, retention_days: 30 });
-      toast(`Emptied trash (${res.removed} note${res.removed === 1 ? "" : "s"}, freed ${formatBytes(res.freed_bytes)})`);
+      toast(`Emptied trash (${res.removed} item${res.removed === 1 ? "" : "s"}, freed ${formatBytes(res.freed_bytes)})`);
     } catch (err) {
       toast(err instanceof ApiError && err.status === 403 ? "Empty the trash on the PC itself." : err.message || "Could not empty trash.", { error: true });
     }

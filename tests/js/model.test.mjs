@@ -126,6 +126,20 @@ test("undo brings back a deleted page, in place and with its own undo steps", ()
   assert.deepEqual(m.undo(1), { page: 2 });
 });
 
+test("a save says a page was deleted until a save that includes it succeeds", () => {
+  const m = new NoteModel({ id: "a", pages: [{ strokes: [S(1)] }, { strokes: [S(2)] }] });
+  assert.equal(m.toPayload().page_deleted, false);
+  const before = m.changeCounter;
+  m.deletePage(1);
+  m.addPage(0); // same page count again, so only this tells the PC
+  assert.equal(m.toPayload().page_deleted, true);
+  assert.equal(NoteModel.fromBackup(JSON.parse(JSON.stringify(m.toBackup()))).toPayload().page_deleted, true);
+  m.markSaved([0], before, 1); // a save that started before the delete
+  assert.equal(m.toPayload().page_deleted, true);
+  m.markSaved([...m.dirtyPages], m.changeCounter, 2);
+  assert.equal(m.toPayload().page_deleted, false);
+});
+
 test("page limit", () => {
   const m = new NoteModel({ id: "a" });
   for (let i = 0; i < MAX_PAGES + 5; i++) m.addPage(m.pageCount - 1);
