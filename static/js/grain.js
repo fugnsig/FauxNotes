@@ -5,7 +5,7 @@
 import { rgbOf } from "./ink.js";
 
 const SIZE = 128; // cells before the grain repeats
-const CELL = 1240 / 1520; // page units per cell: one screen pixel on a 10-inch tablet
+const CELL = 1240 / 1520; // page units per cell: one screen pixel on an 11-inch tablet
 const LEVELS = 16; // steps of ink, too small to see
 const SOFT = 0.3; // how gradually a valley fills
 const MAX_COLORS = 32; // up to 0.7 MB each; further colors on the same page get no grain

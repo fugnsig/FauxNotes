@@ -212,11 +212,18 @@ export class NoteModel {
     return this.history[i].redo.length > 0;
   }
 
+  /** True if something was undone, or `{ page }` (the page to show) if that brought a deleted page back. */
   undo(i) {
     this._check(i);
     const h = this.history[i];
     if (!h.undo.length) return false;
     const next = h.undo.pop();
+    if (next.deletedPage) {
+      const page = this._insertPage(next.at, next.deletedPage, next.history);
+      if (page >= 0) return { page };
+      h.undo.push(next); // the note is full: keep the page until there is room
+      return false;
+    }
     if (!Array.isArray(next)) {
       h.redo.push({ paper: this.paper });
       this.paper = next.paper;
@@ -275,10 +282,14 @@ export class NoteModel {
 
   /** Insert a blank page after `i`. Returns the new page's index. */
   addPage(after) {
+    return this._insertPage(after + 1, { strokes: [] }, { undo: [], redo: [] });
+  }
+
+  _insertPage(index, page, history) {
     if (this.pages.length >= MAX_PAGES) return -1;
-    const at = Math.min(Math.max(after + 1, 0), this.pages.length);
-    this.pages.splice(at, 0, { strokes: [] });
-    this.history.splice(at, 0, { undo: [], redo: [] });
+    const at = Math.min(Math.max(index, 0), this.pages.length);
+    this.pages.splice(at, 0, page);
+    this.history.splice(at, 0, history);
     this._pageChange.splice(at, 0, 0);
     this.changeCounter++;
     for (let k = at; k < this.pages.length; k++) {
@@ -288,11 +299,15 @@ export class NoteModel {
     return at;
   }
 
+  /** Delete page `i`. Undo on the page that takes its place brings it back. */
   deletePage(i) {
     this._check(i);
     if (this.pages.length === 1) return this.clearPage(0);
-    this.pages.splice(i, 1);
-    this.history.splice(i, 1);
+    const [deletedPage] = this.pages.splice(i, 1);
+    const [history] = this.history.splice(i, 1);
+    const h = this.history[Math.min(i, this.pages.length - 1)];
+    h.undo.push({ deletedPage, history, at: i });
+    if (h.undo.length > MAX_HISTORY) h.undo.shift();
     this._pageChange.splice(i, 1);
     this.changeCounter++;
     const shifted = new Set();

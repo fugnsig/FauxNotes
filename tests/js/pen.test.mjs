@@ -75,7 +75,7 @@ const CASES = {
     [["down", 10, 1, 0.3], ["move", 20, 0, 0.3], ["move", 30, 0, 0.3], ["up", 30, 0, 0], ["move", 90, 0, 0]], [[10, 20, 30]]],
   "stray zero-pressure moves don't break the line": [
     [["down", 10, 1, 0.3], ["move", 15, 1, 0], ["move", 20, 1, 0.3], ["move", 25, 0, 0], ["move", 30, 1, 0.3], ["up", 30, 0, 0]], [[10, 20, 30]]],
-  "S Pen just above the glass: a feather touch leaves no dot": [
+  "a pen just above the glass: a feather touch leaves no dot": [
     [["down", 10, 1, 0.002], ["move", 9, 0, 0, -3], ["up", 10, 0, 0.152, 54]], []],
   "a feather touch that slides leaves no line": [
     [["down", 10, 1, 0.002], ["move", 20, 1, 0.02], ["move", 30, 1, 0.03], ["up", 30, 0, 0.01]], [], { usual: 0.5, strokes: 9 }],

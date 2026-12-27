@@ -32,8 +32,8 @@ const ERASER_RADIUS = 16;
 const MIN_POINT_GAP = 0.8;
 const PAN_DEADZONE = 12;
 const PEN_LIFT_MS = 60; // hovering for this long means the pen left the paper
-// Like a ballpoint, a pen needs a little force before it leaves ink. An S Pen held just above the
-// glass reports touches of 0.002 to 0.004; real strokes land at 0.12 or more.
+// Like a ballpoint, a pen needs a little force before it leaves ink. A pen held just above the
+// glass can report touches of 0.002 to 0.004; real strokes land at 0.12 or more.
 const MIN_INK_PRESSURE = 0.05;
 const LANDING_MS = 150; // pressing this soon after a light landing starts the stroke where the pen landed
 const GLITCH_MS = 20; // a spike at the start of a stroke is a sensor glitch only if no hand could be that quick
@@ -431,7 +431,10 @@ function folderCard(f) {
   // Only empty folders can go; ones with notes disappear when their notes move out.
   const remove = f.count ? null : el("button", {
     class: "card-delete", type: "button", title: "Remove empty folder", "aria-label": `Remove folder ${f.name}`,
-    onclick: () => updateFolders("DELETE", `/api/folders?path=${encodeURIComponent(f.path)}`),
+    onclick: async () => {
+      if (!(await confirmDialog("Remove this folder?", `“${f.name}” and any empty folders inside it will be removed.`, "Remove folder"))) return;
+      await updateFolders("DELETE", `/api/folders?path=${encodeURIComponent(f.path)}`);
+    },
   }, icon("trash"));
   return el("li", { class: "folder-item" }, open, remove);
 }
@@ -2512,17 +2515,22 @@ async function menuAction(action) {
   } else if (action === "share") {
     await shareNote(m);
   } else if (action === "clear-page") {
+    const page = state.page; // another device can turn the page while the question is open
     if (await confirmDialog("Clear this page?", "Everything on this page will be erased. You can undo this.", "Clear page")) {
-      m.clearPage(state.page);
+      m.clearPage(page);
       redraw(); updateUi(); scheduleSave();
     }
   } else if (action === "delete-page") {
     const only = m.pageCount === 1;
-    const msg = only ? "This is the only page, so it will be cleared instead." : `Page ${state.page + 1} will be removed from this note.`;
+    const page = state.page;
+    const msg = only
+      ? "This is the only page, so it will be cleared instead. You can undo this."
+      : `Page ${page + 1} will be removed from this note. Undo brings it back, but only until you leave the note.`;
     if (await confirmDialog("Delete this page?", msg, only ? "Clear page" : "Delete page")) {
-      m.deletePage(state.page);
-      state.page = Math.min(state.page, m.pageCount - 1);
+      m.deletePage(page);
+      state.page = Math.min(page, m.pageCount - 1);
       redraw(); updateUi(); scheduleSave();
+      if (!only) toast("Page deleted. Undo brings it back.");
     }
   } else if (action === "delete-note") {
     await deleteNote(m.id, m.title);
@@ -3724,10 +3732,13 @@ function wire() {
       redraw(); updateUi(); scheduleSave();
     }
   });
-  $("#sel-delete").addEventListener("click", () => {
+  $("#sel-delete").addEventListener("click", async () => {
     const m = state.model;
     const sel = state.selection;
     if (!m || !sel || sel.page !== state.page) return;
+    const n = sel.indices.length;
+    if (!(await confirmDialog("Delete the selection?", `${n} selected stroke${n === 1 ? "" : "s"} will be erased. You can undo this.`))) return;
+    if (state.selection !== sel) return; // a sync cleared it while the question was open
     if (m.deleteStrokes(state.page, sel.indices)) {
       clearSelection();
       redraw(); updateUi(); scheduleSave();
@@ -3757,7 +3768,13 @@ function wire() {
     scheduleSave(0);
     toast(state.model.folder ? `Moved to "${state.model.folder.replaceAll("/", " › ")}"` : "Removed from folder");
   });
-  $("#undo").addEventListener("click", act((m) => { clearSelection(); if (m.undo(state.page)) scheduleSave(); }));
+  $("#undo").addEventListener("click", act((m) => {
+    clearSelection();
+    const done = m.undo(state.page);
+    if (!done) return;
+    state.page = done.page ?? state.page;
+    scheduleSave();
+  }));
   $("#redo").addEventListener("click", act((m) => { clearSelection(); if (m.redo(state.page)) scheduleSave(); }));
   $("#clear-page").addEventListener("click", () => { clearSelection(); menuAction("clear-page"); });
   $("#prev-page").addEventListener("click", () => goToPage(state.page - 1));

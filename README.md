@@ -120,6 +120,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 - Hold still at the end of a stroke to snap it to a line, circle or rectangle (turn off in Settings → Shapes).
 - The **hand** button: tap to write with your finger (using the pen switches back), tap again to lock pen only.
 - The **Clear page** button, next to Undo and Redo, wipes the page after asking; Undo brings it back.
+- **Undo** also brings back a deleted page, until you leave the note.
 
 ## Troubleshooting
 

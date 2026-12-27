@@ -96,6 +96,36 @@ test("deleting the last page marks the note unsaved", () => {
   assert.ok(m.hasUnsaved());
 });
 
+test("undo brings back a deleted page, in place and with its own undo steps", () => {
+  const m = new NoteModel({ id: "a", pages: [{ strokes: [S(1)] }, { strokes: [] }, { strokes: [S(3)] }] });
+  m.addStroke(1, S(2));
+  const kept = m.pages[1];
+  m.markSaved([1], m.changeCounter, 1);
+  m.deletePage(1);
+  m.addStroke(1, S(4)); // drawn on the page now showing, so it is undone first
+  assert.equal(m.undo(1), true);
+  assert.deepEqual(m.undo(1), { page: 1 });
+  assert.equal(m.pages[1], kept);
+  assert.equal(m.pageCount, 3);
+  assert.deepEqual([...m.dirtyPages].sort(), [1, 2], "the pages that moved are saved again");
+  assert.ok(m.undo(1));
+  assert.equal(m.pages[1].strokes.length, 0);
+
+  // The last page, then the one before it: each undo shows the page to press Undo on next.
+  m.deletePage(2);
+  m.deletePage(1);
+  assert.deepEqual(m.undo(0), { page: 1 });
+  assert.deepEqual(m.undo(1), { page: 2 });
+  assert.equal(m.pages[2].strokes[0].points[0][0], 3);
+
+  // A full note keeps the deleted page for later instead of dropping it.
+  m.deletePage(2);
+  while (m.addPage(m.pageCount - 1) >= 0);
+  assert.equal(m.undo(1), false);
+  m.deletePage(MAX_PAGES - 1);
+  assert.deepEqual(m.undo(1), { page: 2 });
+});
+
 test("page limit", () => {
   const m = new NoteModel({ id: "a" });
   for (let i = 0; i < MAX_PAGES + 5; i++) m.addPage(m.pageCount - 1);
