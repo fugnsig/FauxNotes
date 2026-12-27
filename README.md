@@ -40,7 +40,7 @@ No cloud, no app to install. A small Python server runs in your Windows tray; yo
 - **Lock notes with a PIN**: blurred in the library, and the PC won't send them to any device without the PIN ([more](#locked-notes))
 - **Claude reads your notes** through MCP, with OCR-ready page images
 - **Optional passcode** for shared Wi-Fi
-- **Trash** keeps deleted notes and pages for 30 days ([restore one](#restore-from-the-trash)); only the PC can empty it early
+- **Trash** keeps deleted notes and pages for 30 days. Settings → **Trash & storage** restores them from any device; only the PC can empty it early
 - **Zero dependencies**: Python standard library only
 
 ## Quick Start
@@ -91,15 +91,6 @@ Sharing needs a secure page, so each tablet needs a one-time setup. Share walks 
 - Tablets don't keep offline copies of locked notes.
 - Claude can still read locked notes, and the files on the PC aren't encrypted: anyone using the PC can open them.
 
-## Restore from the trash
-
-A deleted page is kept as its own one-page note, named like *Shopping (page 2)*.
-
-1. Quit FauxNotes from the tray icon.
-2. In `notes\.trash`, find the folder (`page-01.png` inside shows what it is) and move it up into `notes`.
-3. Rename it to remove the two underscores and everything after them: `2026-12-27-154500-ab12__20261227-154500` becomes `2026-12-27-154500-ab12`.
-4. Start FauxNotes. It's back in the library.
-
 ## Connect Claude (MCP)
 
 Claude Code:
@@ -129,7 +120,7 @@ Tools: `list_notes`, `read_note`, `search_notes`, `save_transcription`. Try *"Re
 - Hold still at the end of a stroke to snap it to a line, circle or rectangle (turn off in Settings → Shapes).
 - The **hand** button: tap to write with your finger (using the pen switches back), tap again to lock pen only.
 - The **Clear page** button, next to Undo and Redo, wipes the page after asking; Undo brings it back.
-- **Undo** also brings back a deleted page, until you leave the note. After that, [restore it from the trash](#restore-from-the-trash).
+- **Undo** also brings back a deleted page, until you leave the note. After that, restore it from Settings → **Trash & storage**; it comes back as its own note.
 
 ## Troubleshooting
 
@@ -191,7 +182,7 @@ tests/                    pytest; tests/js for Node
 
 Tests run with `FAUXNOTES_HOME` set to a temporary folder, so they never touch your settings, certificates or logs.
 
-Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch, delete), `/api/notes/{id}/note.pdf`, `/api/events` (live sync), `/api/locked` (note PIN), `/api/connect`, `/api/connect/ca.crt`, `/api/settings`.
+Main endpoints: `/api/notes` (list, create), `/api/notes/{id}` (get, save, patch, delete), `/api/notes/{id}/note.pdf`, `/api/events` (live sync), `/api/locked` (note PIN), `/api/trash` (list, restore, empty), `/api/connect`, `/api/connect/ca.crt`, `/api/settings`.
 
 </details>
 

@@ -91,6 +91,7 @@ NOTE_RE = re.compile(r"^/api/notes/([^/]+)$")
 LIVE_RE = re.compile(r"^/api/notes/([^/]+)/live$")
 PAGE_RE = re.compile(r"^/api/notes/([^/]+)/pages/([0-9]{1,5})\.png$")
 PDF_RE = re.compile(r"^/api/notes/([^/]+)/note\.pdf$")
+TRASH_ITEM_RE = re.compile(r"^/api/trash/([^/]+)/(page\.png|restore)$")
 
 
 class HttpError(Exception):
@@ -607,7 +608,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guard_locked(self, note_id: str) -> None:
         """Refuse a locked note's content until this device has entered the note PIN."""
-        if self.server.store.get_meta(note_id).get("locked") and not self._notes_unlocked():
+        self._guard_meta(self.server.store.get_meta(note_id))
+
+    def _guard_meta(self, meta: dict[str, Any]) -> None:
+        if meta.get("locked") and not self._notes_unlocked():
             raise HttpError(HTTPStatus.LOCKED, "this note is locked", locked=True)
 
     def _notes_cookie(self, token: str) -> dict[str, str]:
@@ -828,13 +832,32 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/trash":
             if method in ("GET", "HEAD"):
-                self._json(HTTPStatus.OK, store.trash_info())
+                self._json(HTTPStatus.OK, {**store.trash_info(), "items": store.list_trash()})
                 return
             if method == "DELETE":
                 # Erasing for good is for the PC itself, not any device on the Wi-Fi.
                 if not self._from_this_pc():
                     raise HttpError(HTTPStatus.FORBIDDEN, "empty the trash on the PC itself")
                 self._json(HTTPStatus.OK, store.empty_trash())
+                return
+            raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
+
+        m = TRASH_ITEM_RE.match(path)
+        if m:
+            name, wanted = m.groups()
+            self._guard_meta(store.trashed_meta(name))
+            if wanted == "page.png" and method in ("GET", "HEAD"):
+                png = store.trashed_png(name)
+                if png is None:
+                    raise HttpError(HTTPStatus.NOT_FOUND, "page picture not found")
+                self._send(HTTPStatus.OK, png.read_bytes(), "image/png")
+                return
+            if wanted == "restore" and method == "POST":
+                back = store.restore(name)
+                if back["locked"]:
+                    self.server.locked_ids().add(back["id"])
+                self.server.events.publish("created", back["id"], back["revision"], client_id=self._client_id())
+                self._json(HTTPStatus.OK, back)
                 return
             raise HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
 

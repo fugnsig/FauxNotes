@@ -635,7 +635,7 @@ async function deleteNote(id, title) {
     "Delete this note?",
     isLocalNoteId(id)
       ? `“${title || "Untitled note"}” has not synced to your PC yet and will be removed from this device.`
-      : `“${title || "Untitled note"}” will move to the trash folder inside your notes folder, so it can still be recovered on the PC.`,
+      : `“${title || "Untitled note"}” will move to the trash. You can restore it from Settings for 30 days.`,
   );
   if (!ok) return;
   try {
@@ -648,7 +648,7 @@ async function deleteNote(id, title) {
       await withNotePin(() => api("DELETE", `/api/notes/${encodeURIComponent(id)}`, undefined, { timeout: 8000, hasFallback: true }));
       await vault.markSynced(id, { deleted: true });
       clearBackup(id);
-      toast("Note moved to the trash folder");
+      toast("Note moved to the trash");
     }
     if (state.model?.id === id) {
       state.model = null;
@@ -2525,7 +2525,7 @@ async function menuAction(action) {
     const page = state.page;
     const msg = only
       ? "This is the only page, so it will be cleared instead. You can undo this."
-      : `Page ${page + 1} will be removed from this note. Undo brings it back until you leave the note. If it was saved to your PC, it stays in the trash folder there for 30 days.`;
+      : `Page ${page + 1} will be removed from this note. Undo brings it back until you leave the note. If it was saved to your PC, you can restore it from Settings for 30 days.`;
     if (await confirmDialog("Delete this page?", msg, only ? "Clear page" : "Delete page")) {
       m.deletePage(page);
       state.page = Math.min(page, m.pageCount - 1);
@@ -2760,6 +2760,7 @@ function updateTrashUi(trash) {
   const count = Number(trash?.count) || 0;
   const bytes = Number(trash?.bytes) || 0;
   const days = Number(trash?.retention_days) || 30;
+  $("#settings-trash-items").hidden = count === 0;
   if (count === 0) {
     badge.textContent = "Empty";
     info.textContent = `Deleted notes and pages auto-purge after ${days} days.`;
@@ -2769,6 +2770,40 @@ function updateTrashUi(trash) {
     info.textContent = `Auto-purges after ${days} days. Emptying it now works only on the PC itself.`;
     btn.hidden = false;
   }
+}
+
+async function loadTrashList() {
+  try {
+    const trash = await api("GET", "/api/trash", undefined, { timeout: 8000 });
+    updateTrashUi(trash);
+    $("#settings-trash-list").replaceChildren(...trash.items.map(trashItem));
+  } catch (err) {
+    toast(err.message, { error: true });
+  }
+}
+
+function trashItem(item) {
+  const url = `/api/trash/${encodeURIComponent(item.name)}`;
+  const thumb = el("div", { class: item.locked ? "thumb locked" : "thumb" },
+    item.locked ? icon("lock") : el("img", { alt: "", loading: "lazy", decoding: "async", src: `${url}/page.png` }));
+  const restore = el("button", {
+    class: "btn btn-small", type: "button", text: "Restore", "aria-label": `Restore ${item.title}`,
+    onclick: async () => {
+      restore.disabled = true;
+      try {
+        await withNotePin(() => api("POST", `${url}/restore`, undefined, { timeout: 8000 }));
+        toast(`“${item.title}” is back in your library`);
+        if (!$("#library").hidden) await loadLibrary();
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 423)) toast(err.message, { error: true }); // 423: the PIN was cancelled
+      }
+      await loadTrashList();
+    },
+  });
+  return el("li", { class: "trash-item" }, thumb,
+    el("div", { class: "trash-item-text" }, el("div", { text: item.title }),
+      el("div", { class: "settings-hint", text: `Deleted ${formatDate(item.deleted)} · ${item.page_count} page${item.page_count === 1 ? "" : "s"}` })),
+    restore);
 }
 
 function updateCalibrationInfo() {
@@ -2928,6 +2963,7 @@ async function openSettingsDialog() {
   const errBox = $("#settings-error");
   errBox.hidden = true;
   pinClearRequested = false;
+  $("#settings-trash-items").open = false; // opening it loads the list afresh
   $("#settings-pin").value = "";
   const installCb = $("#settings-install-prompt");
   if (installCb) installCb.checked = state.installPrompt;
@@ -3535,6 +3571,7 @@ function wire() {
     savePrefs();
     updateInstallBanner();
   });
+  $("#settings-trash-items").addEventListener("toggle", (e) => { if (e.target.open) loadTrashList(); });
   $("#settings-empty-trash").addEventListener("click", async () => {
     const ok = await confirmDialog(
       "Empty trash permanently?",

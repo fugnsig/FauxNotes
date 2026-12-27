@@ -40,6 +40,8 @@ FORMAT_VERSION = 1
 # Note ids are always the form this app creates, e.g. 2026-12-15-164233-ab12.
 # Being this strict rules out path tricks and Windows device names (CON, NUL...).
 ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{4}$")
+# In the trash: the note's id, then when it was deleted (and "-1" and so on if that name was taken).
+TRASH_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{4})__\d{8}-\d{6}(?:-\d+)*$", re.ASCII)
 TMP_MARK = ".tmp-"
 STALE_TMP_SECONDS = 600
 TRASH_RETENTION_DAYS = 30
@@ -126,6 +128,20 @@ def _fsync_dir(path: Path) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _move_folder(folder: Path, target: Path) -> None:
+    delay = 0.02
+    for attempt in range(8):
+        try:
+            os.rename(folder, target)
+            return
+        except PermissionError:
+            # Windows: a reader (or antivirus) may hold a file inside open briefly.
+            if attempt == 7:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.25)
 
 
 def atomic_write(path: Path, data: bytes) -> None:
@@ -593,7 +609,7 @@ class NoteStore:
                 pdf_path.unlink()
 
     def delete(self, note_id: str) -> None:
-        """Move a note to the trash folder (it can be restored by hand)."""
+        """Move a note to the trash folder; restore() brings it back."""
         folder = self.folder(note_id)
         with self._lock(note_id):
             if not folder.is_dir():
@@ -603,21 +619,58 @@ class NoteStore:
             while target.exists():
                 target = target.with_name(f"{target.name}-{n}")
                 n += 1
-            delay = 0.02
-            for attempt in range(8):
-                try:
-                    os.rename(folder, target)
-                    break
-                except PermissionError:
-                    if attempt == 7:
-                        raise
-                    time.sleep(delay)
-                    delay = min(delay * 2, 0.25)
+            _move_folder(folder, target)
             # A move keeps the folder's old mtime; stamp it so the 30-day trash clock starts now.
             with contextlib.suppress(OSError):
                 os.utime(target)
             with self._locks_guard:
                 self._locks.pop(note_id, None)
+
+    def _trashed(self, name: str) -> tuple[Path, str]:
+        """A deleted note's folder in the trash, and its note id."""
+        m = TRASH_RE.fullmatch(name)
+        folder = self.root / ".trash" / name
+        if not m or not folder.is_dir():
+            raise NoteNotFound(name)
+        return folder, m.group(1)
+
+    def trashed_meta(self, name: str) -> dict[str, Any]:
+        folder, note_id = self._trashed(name)
+        return self._read_meta(note_id, folder)
+
+    def trashed_png(self, name: str) -> Path | None:
+        """The first page's picture of a deleted note."""
+        p = self._trashed(name)[0] / png_name(0)
+        return p if p.is_file() else None
+
+    def list_trash(self) -> list[dict[str, Any]]:
+        """Deleted notes and pages, newest first."""
+        found = []
+        for entry in self._trash_entries():
+            with contextlib.suppress(OSError, StoreError):
+                meta = self.trashed_meta(entry.name)
+                found.append((entry.stat().st_mtime, entry.name, meta))
+        found.sort(key=lambda f: f[:2], reverse=True)
+        return [
+            {
+                "name": name,
+                "title": meta["title"],
+                "deleted": datetime.fromtimestamp(when).astimezone().isoformat(timespec="seconds"),
+                "page_count": meta["page_count"],
+                "locked": meta["locked"],
+            }
+            for when, name, meta in found
+        ]
+
+    def restore(self, name: str) -> dict[str, Any]:
+        """Move a deleted note or page out of the trash, back into the library."""
+        note_id = self._trashed(name)[1]
+        with self._lock(note_id):
+            folder = self._trashed(name)[0]  # another device may have restored it meanwhile
+            while (self.root / note_id).exists():
+                note_id = new_note_id()
+            _move_folder(folder, self.root / note_id)
+        return self.get_meta(note_id)
 
     def _trash_entries(self) -> list[Path]:
         trash_dir = self.root / ".trash"
